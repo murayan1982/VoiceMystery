@@ -1,0 +1,63 @@
+# ローカルの設定と秘密情報
+.env*
+!.env.example
+
+# 外部依存とPython環境
+/vendor/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.mypy_cache/
+.ruff_cache/
+
+# ビルド・配布出力
+bin/
+obj/
+build/
+dist/
+release/
+
+# IDEのローカル設定
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.userprefs
+
+# テスト結果とカバレッジ
+.pytest_cache/
+.tox/
+.nox/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+TestResults/
+
+# 一時ファイルとログ
+tmp/
+temp/
+*.tmp
+*.temp
+*.swp
+*~
+logs/
+*.log
+*.log.*
+
+# ローカルに保存するプレイデータと音声
+user_data/
+history/
+chat_history/
+conversation_history/
+play_history/
+recordings/
+generated_audio/
+/scenarios/generated/
+
+# 個別の利用条件がある非公開素材
+private/
+private_assets/
