@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 from uuid import UUID
 
+from game.clue_state import ClueState
 from game.game_session import GameSessionError, GameSessionManager
 from game.scenario_schema import ScenarioSchemaError
 from game.scenario_validation import ScenarioValidationError, load_validated_scenario
@@ -123,8 +124,8 @@ class GameSessionTests(unittest.TestCase):
         self.assertNotEqual(second["session_id"], first_id)
         self.assertEqual((second["phase"], second["state_version"], second["turn_count"]), ("BRIEFING", 0, 0))
         self.assertEqual(second["clues"], [])
-        self.assertEqual(self.manager._session.discovered_clue_ids, {"CL-001"})
-        self.assertFalse(self.manager._session.revealed_testimony_ids)
+        self.assertEqual(self.manager._session.clue_state.discovered_clue_ids, {"CL-001"})
+        self.assertFalse(self.manager._session.clue_state.revealed_testimony_ids)
         self.assert_inactive(first_id)
 
     def test_invalid_scenario_and_read_failure_leave_active_session_unchanged(self):
@@ -217,6 +218,7 @@ class GameSessionTests(unittest.TestCase):
 
     def test_initial_clues_and_testimonies_are_deduplicated_in_scenario_order(self):
         scenario = _valid_scenario()
+        scenario["testimonies"][0].update(truthfulness="false", contradicts_fact_ids=["FT-001"])
         scenario["clues"][1]["testimony_ids"] = ["TS-001"]
         scenario["disclosure_rules"][1]["conditions"] = {"type": "initial"}
         scenario["disclosure_rules"].reverse()
@@ -225,10 +227,43 @@ class GameSessionTests(unittest.TestCase):
             path = Path(directory) / "scenario.json"
             path.write_text(json.dumps(scenario), encoding="utf-8")
             briefing = self.manager.new_game(path)
-        self.assertEqual(self.manager._session.discovered_clue_ids, {"CL-001", "CL-002"})
-        self.assertEqual(self.manager._session.revealed_testimony_ids, {"TS-001"})
+        self.assertEqual(briefing["clues"], [])
+        self.assertEqual(self.manager._session.clue_state.discovered_clue_ids, {"CL-001", "CL-002"})
+        self.assertEqual(self.manager._session.clue_state.revealed_testimony_ids, {"TS-001"})
         state = self.manager.start_investigation(briefing["session_id"], 0)
-        self.assertEqual([clue["id"] for clue in state["clues"]], ["CL-001", "CL-002"])
+        self.assertEqual(state["clues"], [
+            {key: clue[key] for key in ("id", "title", "canonical_evidence")} for clue in scenario["clues"][:2]
+        ])
+        public = json.dumps(state, ensure_ascii=False)
+        self.assertNotIn("TS-001", public)
+        self.assertNotIn(scenario["testimonies"][0]["canonical_text"], public)
+        for private_key in ("truthfulness", "contradicts_fact_ids", "fact_ids", "truth", "facts"):
+            self.assertNotIn(f'"{private_key}"', public)
+
+    def test_valid_scenario_without_initial_rules_has_no_acquisitions(self):
+        scenario = _valid_scenario()
+        scenario["disclosure_rules"][0]["conditions"] = {"type": "intent_matches", "intent_ids": ["ask_fixture_1"]}
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "scenario.json"
+            path.write_text(json.dumps(scenario), encoding="utf-8")
+            briefing = self.manager.new_game(path)
+        self.assertEqual(self.manager._session.clue_state, ClueState())
+        self.assertEqual((briefing["state_version"], briefing["turn_count"], briefing["clues"]), (0, 0, []))
+        state = self.manager.start_investigation(briefing["session_id"], 0)
+        self.assertEqual(state["clues"], [])
+        self.assertEqual(self.manager._session.clue_state, ClueState())
+
+    def test_conversation_and_history_keep_the_same_acquired_evidence(self):
+        session_id = self.manager.new_game(_CASE_001)["session_id"]
+        before = self.manager.start_investigation(session_id, 0)
+        clue_state = self.manager._session.clue_state
+        state, _ = self.manager.investigate(session_id, 1, "図書室はどこですか。",
+                                            lambda _state, _question: "公開資料をご覧ください。")
+        history = self.manager.get_history(session_id, 2)
+        self.assertEqual(len(history["entries"]), 1)
+        self.assertEqual(state["clues"], before["clues"])
+        self.assertEqual(self.manager.get_state(session_id), state)
+        self.assertIs(self.manager._session.clue_state, clue_state)
 
     def test_exact_public_projection_in_each_phase(self):
         briefing = self.manager.new_game(_CASE_001)

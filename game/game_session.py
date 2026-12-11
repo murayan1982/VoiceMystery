@@ -9,6 +9,7 @@ from types import MappingProxyType
 from typing import Any, Literal
 from uuid import uuid4
 
+from game.clue_state import ClueState, register_clues
 from game.scenario_schema import JsonValue
 from game.scenario_validation import load_validated_scenario
 
@@ -41,8 +42,7 @@ class _Session:
     session_id: str
     scenario: _FrozenObject
     scenario_digest: str
-    discovered_clue_ids: frozenset[str]
-    revealed_testimony_ids: frozenset[str]
+    clue_state: ClueState
     phase: _Phase = "BRIEFING"
     state_version: int = 0
     turn_count: int = 0
@@ -65,20 +65,15 @@ def _freeze(value: JsonValue) -> _FrozenValue:
 def _prepare_session(data: dict[str, JsonValue]) -> _Session:
     canonical_json = json.dumps(data, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     scenario = _freeze_object(data)
-    initial_clues = frozenset(
+    initial_clues = tuple(
         rule["target_clue_id"] for rule in scenario["disclosure_rules"]
         if rule["conditions"].get("type") == "initial"
-    )
-    initial_testimonies = frozenset(
-        testimony_id for clue in scenario["clues"] if clue["id"] in initial_clues
-        for testimony_id in clue["testimony_ids"]
     )
     return _Session(
         session_id=str(uuid4()),
         scenario=scenario,
         scenario_digest=sha256(canonical_json.encode("utf-8")).hexdigest(),
-        discovered_clue_ids=initial_clues,
-        revealed_testimony_ids=initial_testimonies,
+        clue_state=register_clues(scenario, ClueState(), initial_clues),
     )
 
 
@@ -91,7 +86,7 @@ def _public_state(session: _Session) -> dict[str, JsonValue]:
     if session.phase == "INVESTIGATING":
         clues = [
             {key: clue[key] for key in ("id", "title", "canonical_evidence")}
-            for clue in scenario["clues"] if clue["id"] in session.discovered_clue_ids
+            for clue in scenario["clues"] if clue["id"] in session.clue_state.discovered_clue_ids
         ]
     return {
         "session_id": session.session_id,
