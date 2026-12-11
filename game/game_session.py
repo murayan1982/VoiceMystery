@@ -1,0 +1,156 @@
+"""Own one in-memory game session and project its public state."""
+
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
+from hashlib import sha256
+import json
+from pathlib import Path
+from types import MappingProxyType
+from typing import Any, Literal
+from uuid import uuid4
+
+from game.scenario_schema import JsonValue
+from game.scenario_validation import load_validated_scenario
+
+__all__ = ["GameSessionError", "GameSessionManager"]
+
+type _Phase = Literal["BRIEFING", "INVESTIGATING", "CLOSED"]
+# The scenario schema establishes the shape of these nested mappings.
+type _FrozenObject = Mapping[str, Any]
+type _FrozenValue = str | int | bool | _FrozenObject | tuple[_FrozenValue, ...]
+
+_MESSAGES = {
+    "session_mismatch": "The game session is not active.",
+    "state_conflict": "The expected game state version does not match.",
+    "invalid_phase": "The operation is unavailable in the current game phase.",
+}
+
+
+class GameSessionError(ValueError):
+    """The operation could not be applied to the active session."""
+
+    def __init__(self, code: str) -> None:
+        self.code = code
+        super().__init__(_MESSAGES[code])
+
+
+@dataclass(frozen=True, slots=True)
+class _Session:
+    session_id: str
+    scenario: _FrozenObject
+    scenario_digest: str
+    discovered_clue_ids: frozenset[str]
+    revealed_testimony_ids: frozenset[str]
+    phase: _Phase = "BRIEFING"
+    state_version: int = 0
+    turn_count: int = 0
+    conversation_history: tuple[_FrozenValue, ...] = ()
+    deduction_result: None = None
+
+
+def _freeze_object(value: dict[str, JsonValue]) -> _FrozenObject:
+    return MappingProxyType({key: _freeze(item) for key, item in value.items()})
+
+
+def _freeze(value: JsonValue) -> _FrozenValue:
+    if isinstance(value, dict):
+        return _freeze_object(value)
+    if isinstance(value, list):
+        return tuple(_freeze(item) for item in value)
+    return value
+
+
+def _prepare_session(data: dict[str, JsonValue]) -> _Session:
+    canonical_json = json.dumps(data, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    scenario = _freeze_object(data)
+    initial_clues = frozenset(
+        rule["target_clue_id"] for rule in scenario["disclosure_rules"]
+        if rule["conditions"].get("type") == "initial"
+    )
+    initial_testimonies = frozenset(
+        testimony_id for clue in scenario["clues"] if clue["id"] in initial_clues
+        for testimony_id in clue["testimony_ids"]
+    )
+    return _Session(
+        session_id=str(uuid4()),
+        scenario=scenario,
+        scenario_digest=sha256(canonical_json.encode("utf-8")).hexdigest(),
+        discovered_clue_ids=initial_clues,
+        revealed_testimony_ids=initial_testimonies,
+    )
+
+
+def _public_state(session: _Session) -> dict[str, JsonValue]:
+    scenario = session.scenario
+    metadata = scenario["metadata"]
+    world = scenario["world"]
+    character = next(person for person in scenario["characters"] if person["interactive"])
+    clues: list[JsonValue] = []
+    if session.phase == "INVESTIGATING":
+        clues = [
+            {key: clue[key] for key in ("id", "title", "canonical_evidence")}
+            for clue in scenario["clues"] if clue["id"] in session.discovered_clue_ids
+        ]
+    return {
+        "session_id": session.session_id,
+        "scenario_id": metadata["id"],
+        "phase": session.phase,
+        "state_version": session.state_version,
+        "turn_count": session.turn_count,
+        "title": metadata["title"],
+        "public_overview": scenario["public_overview"],
+        "location": world["location"],
+        "background_asset_id": world["background_asset_id"],
+        "character": {key: character[key] for key in ("id", "name", "role", "portrait_asset_id")},
+        "clues": clues,
+    }
+
+
+class GameSessionManager:
+    """Manage a single active session for a caller that serializes operations."""
+
+    def __init__(self) -> None:
+        self._session: _Session | None = None
+
+    def new_game(self, path: Path) -> dict[str, JsonValue]:
+        """Adopt a new session only after validation and preparation succeed."""
+        session = _prepare_session(load_validated_scenario(path))
+        snapshot = _public_state(session)
+        self._session = session
+        return snapshot
+
+    def start_investigation(self, session_id: str, expected_state_version: int) -> dict[str, JsonValue]:
+        """Advance a briefing once and make the initial clues public."""
+        current = self._require_transition(session_id, expected_state_version, ("BRIEFING",))
+        session = replace(current, phase="INVESTIGATING", state_version=current.state_version + 1)
+        snapshot = _public_state(session)
+        self._session = session
+        return snapshot
+
+    def get_state(self, session_id: str) -> dict[str, JsonValue]:
+        """Return a fresh public snapshot of the active session."""
+        return _public_state(self._require_session(session_id))
+
+    def close_game(self, session_id: str, expected_state_version: int) -> dict[str, JsonValue]:
+        """Return a final confirmation and invalidate the session identifier."""
+        current = self._require_transition(session_id, expected_state_version, ("BRIEFING", "INVESTIGATING"))
+        session = replace(current, phase="CLOSED", state_version=current.state_version + 1)
+        snapshot = _public_state(session)
+        self._session = None
+        return snapshot
+
+    def _require_session(self, session_id: str) -> _Session:
+        session = self._session
+        if session is None or not isinstance(session_id, str) or session.session_id != session_id:
+            raise GameSessionError("session_mismatch")
+        return session
+
+    def _require_transition(
+        self, session_id: str, expected_state_version: int, allowed_phases: tuple[_Phase, ...],
+    ) -> _Session:
+        session = self._require_session(session_id)
+        if type(expected_state_version) is not int or expected_state_version != session.state_version:
+            raise GameSessionError("state_conflict")
+        if session.phase not in allowed_phases:
+            raise GameSessionError("invalid_phase")
+        return session
