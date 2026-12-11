@@ -40,3 +40,20 @@ ChatWindow.cs CanListenHandsFree/PollHandsFree: 再生中のみヘッドホン�
 - C# / WPFの最小コンパイルおよび実行は合格した。WPF型を参照するため `System.Xaml` の参照が必要だった。一時的な検証ファイルは削除した。
 - 推移的依存の `pydantic==2.14.4` と `websockets==16.1.1` は、FWの `full` 定義の `pydantic==2.12.5` と `websockets==16.0` と異なる。FWとの実行互換性はVM-2hで確認する。
 - 配置済みFWと正式FW ZIPの同一性は `NOT_VERIFIED`。実API、録音、再生は `NOT_RUN`。
+
+## VM-2h 修正契約でのFW接続スモーク（レビュー待ち）
+
+- 配置済み実FWを隔離した子プロセスで読み込み、ルート公開APIとバージョン `6.0.0` を確認した。実際にロードされたFWトップレベルは `framework`、`config`、`llm`。遅延対象の `registry`、`presets`、`characters` はFWルートへの解決先を確認した。テストダブルで別パスの先行解決とロード済みモジュールの衝突を拒否することも確認した。
+- 旧FWC-19の実テキストセッション生成・終了は、factoryが実SDKクライアントを作るためSDK生成禁止と両立しなかった。修正後FWC-19は実FWの公開シグネチャと `TextChatSession` の公開メソッドを確認し、実LLM経路をfactory呼び出し前に拒否する。修正後条件は合格し、実テキストfactory呼び出しと実SDKクライアント生成は0件だった。
+- 実テキストセッション生成・終了・応答生成は `NOT_RUN / DEFERRED_TO_VM-3g`。VM-3gではSDKクライアント生成と実API通信を別々に許可する検証契約を定める。Realtimeモックはテキストfactoryの代替証拠に含めていない。
+- 実FWの公開STTモックは、不透明な合成音声参照に `mock_completed` 相当の結果を返した。実FWの公開TTSは `unavailable`、`audio_ready=False` でURLとartifact参照を返さなかった。両セッションの `close` をそれぞれ2回実行し、終了状態の維持を確認した。
+- 子プロセスのネットワーク、SDK import、ファイル書き込み・音声アクセスのガードで違反0件。合成 `.env` を使って上位の空文字を保持し、FWのdotenv自動探索・再補完と実 `.env` 読み取りが発生しないことを確認した。実API・マイク・録音・実音声生成・再生は `NOT_RUN`。正式v6.0.0 ZIPとの同一性は `NOT_VERIFIED`。
+
+## Phase 2 総合受入（VM-2a〜VM-2h）
+
+- VM-2a〜VM-2hの受入が完了し、Phase 2を `CLOSED` とした。専用Python 3.12.0仮想環境に直接依存6件とロック48件を記録し、C# / WPFの最小コンパイル・実行で開発環境を確認した。
+- CFG 25/25件、Fake 27/27件、修正後FWC 25/25件（単体18件・実FW統合7件）、全体77/77件が合格し、スキップは0件だった。
+- 隔離した子プロセスで配置済みFW 6.0.0のimportと参照元を確認した。実FWの公開STTモックは合成の音声参照に対して完了し、公開TTSは `unavailable` を返した。両セッションの終了処理も確認した。
+- 修正後FWC-19は公開テキストfactoryのシグネチャ、公開セッションメソッド、SDK生成経路、factoryの呼び出し前拒否を確認した。実テキストfactory呼び出し、実SDKクライアント生成、実API通信は各0件。実テキストセッション生成・終了・応答生成は `NOT_RUN / DEFERRED_TO_VM-3g`。VM-3gではSDKクライアント生成と実API通信の許可を分ける。
+- 通信禁止ガードの適用範囲は検証用Python子プロセス。OS全体の通信遮断は検証対象外だった。正式FW ZIPとの同一性は `NOT_VERIFIED`。
+- 将来の改善候補として、SDKクライアントを生成せずにテキストセッションを組み立てられる、FWの公開Fake注入経路を記録する。

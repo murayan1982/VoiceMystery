@@ -2,10 +2,10 @@
 
 基準日: 2026-12-10 / Phase 1 / 設計ベースライン v0.2
 
-VM-0a〜0eおよびVM-1a〜1hはACCEPTED。Phase 0、Phase 1はCLOSED。Phase 2はCURRENT。VM-2aはACCEPTED / CLOSED。アプリケーション実装・実API・実機検証は未実施。
+VM-0a〜0eおよびVM-1a〜1hはACCEPTED。Phase 0・1・2はCLOSED。VM-2a〜2hはACCEPTED / CLOSED。ゲーム本体の実装はNOT_STARTED。実API・実機プレイ検証は未実施。
 
 ## 運用
-NOT_STARTED / READY / DESIGNED / AUTHORIZED / IMPLEMENTED / implemented-awaiting-review / VERIFIED / ACCEPTED / CLOSED / BLOCKED。依存タスク受入後に着手し、実装・コミット・push・公開は個別承認を得る。独立した小規模タスクはまとめてもよい。P番号は当該Phase完了を表す。Phase 3以降は未承認・未着手。
+NOT_STARTED / READY / DESIGNED / AUTHORIZED / IMPLEMENTED / implemented-awaiting-review / VERIFIED / ACCEPTED / CLOSED / BLOCKED。依存タスク受入後に着手し、実装・コミット・push・公開は個別承認を得る。独立した小規模タスクはまとめてもよい。P番号は当該Phase完了を表す。Phase 3はREADY / NOT_AUTHORIZED。VM-3b以降は未承認・未着手。
 
 ## Phase 0: 企画・要件定義（準備）
 
@@ -41,19 +41,19 @@ NOT_STARTED / READY / DESIGNED / AUTHORIZED / IMPLEMENTED / implemented-awaiting
 | VM-2e | 仮想環境・依存関係 | 2d | 開発環境起動 | — | ACCEPTED / CLOSED |
 | VM-2f | API・環境変数設定 | 2e | 優先順位・秘密管理確認 | F051, F052 | ACCEPTED / CLOSED |
 | VM-2g | Fakeプロバイダー | 2e | 外部通信なしで検証可能 | — | ACCEPTED / CLOSED |
-| VM-2h | FW接続スモークテスト | 2f,2g | 公開API接続確認 | — | READY / NOT_AUTHORIZED |
+| VM-2h | FW接続スモークテスト | 2f,2g | 公開API接続確認 | — | ACCEPTED / CLOSED |
 
 ## Phase 3: 固定シナリオ試作（v0.1.0）
 
 | ID | タスク | 依存 | 完了条件 | 主担当機能要件 | 状態 |
 |---|---|---|---|---|---|
-| VM-3a | シナリオスキーマ | P2 | 読み込み・型検証 | F043, F003 | NOT_STARTED |
+| VM-3a | シナリオスキーマ | P2 | 読み込み・型検証 | F043, F003 | READY / NOT_AUTHORIZED |
 | VM-3b | CASE 001作成 | 3a | 基準シナリオ完成 | — | NOT_STARTED |
 | VM-3c | シナリオ検証器 | 3b | 構造・参照・到達可能性検証 | F044, F045 | NOT_STARTED |
 | VM-3d | ゲームセッション | 3c | 開始・終了・リセット | F002, F005, F009, F010, F024 | NOT_STARTED |
 | VM-3e | タイトル・事件概要UI | 3d | 事件開始操作 | F001, F004 | NOT_STARTED |
 | VM-3f | キャラクター・調査UI | 3e | 立ち絵・入力欄表示 | F011 | NOT_STARTED |
-| VM-3g | FWテキスト会話 | 3d,3f | 公開情報のみで応答、未実装開示は拒否 | F012, F013, F016 | NOT_STARTED |
+| VM-3g | FWテキスト会話 | 3d,3f | 公開情報のみで応答、未実装開示は拒否。延期した実テキストセッション生成・終了を、SDKクライアント生成と実API通信の許可を分けた契約で検証 | F012, F013, F016 | NOT_STARTED |
 | VM-3h | 会話バックログ | 3g | 確定会話履歴確認 | F014 | NOT_STARTED |
 
 ## Phase 4: ゲーム進行エンジン（v0.1.0）
@@ -136,7 +136,7 @@ NOT_STARTED / READY / DESIGNED / AUTHORIZED / IMPLEMENTED / implemented-awaiting
 | VM-8i | 開発完了記録 | 8h | 全タスク受入・記録完了 | — | NOT_STARTED |
 
 ## 集計
-承認済みタスク20/83、実装済み機能要件0/57。累計タスク数は準備21、v0.1.0 39、v0.2.0 51、v1.0.0 83。要件IDはVM-Fの省略表記。主担当は追跡用の暫定割当で、受入時は横断的に検証する。
+承認済みタスク21/83、実装済み機能要件0/57。累計タスク数は準備21、v0.1.0 39、v0.2.0 51、v1.0.0 83。要件IDはVM-Fの省略表記。主担当は追跡用の暫定割当で、受入時は横断的に検証する。
 
 ## 非機能要件の主な検証担当
 N001: 3d/4j/6i/7d、N002: 2c/2f/7i/8d、N003: 1e/1f/4j、N004: 4i/5k/7g、N005: 4i/5g/7f、N006: 2g/4j/7k、N007: 1d/6j/7k、N008: 8b/8c/8g、N009: 5b/5k/7i、N010: 2f/6h/7g、N011: 4j/5l/7k、N012: 4d/4e/6g/7c/7i。

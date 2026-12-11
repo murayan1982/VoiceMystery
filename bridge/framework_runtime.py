@@ -1,0 +1,201 @@
+"""Offline loading and execution boundary for the bundled Framework."""
+
+import importlib
+import importlib.util
+import os
+from pathlib import Path
+import sys
+from types import ModuleType
+from typing import TYPE_CHECKING, Callable, Literal, Mapping, TypeVar
+
+if TYPE_CHECKING:
+    from bridge.config import Configuration
+
+_APP_ROOT = Path(__file__).resolve().parent.parent
+_FW_PATH = Path("vendor") / "ai-character-framework-6.0.0"
+FW_VERSION = "6.0.0"
+FW_PACKAGES = ("framework", "config", "llm", "registry", "presets", "characters")
+_CREDENTIAL_KEYS = (
+    "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY",
+    "XAI_API_KEY", "ELEVENLABS_API_KEY", "VOICE_MASTER",
+)
+_FW_GUARDS = (
+    "FRAMEWORK_VOICE_OUTPUT_REAL_TTS",
+    "FRAMEWORK_VOICE_OUTPUT_ALLOW_PROVIDER_EXECUTION",
+)
+_Result = TypeVar("_Result")
+
+
+class FrameworkRuntimeError(RuntimeError):
+    """A value-free error from the Framework boundary."""
+
+    def __init__(self, code: str) -> None:
+        self.code = code
+        super().__init__(code)
+
+
+class FrameworkRuntime:
+    """Load the selected FW only in an isolated, offline Python worker."""
+
+    def __init__(
+        self, app_root: str | Path = _APP_ROOT, *, fw_root: str | Path | None = None
+    ) -> None:
+        app = Path(app_root)
+        fw = Path(fw_root) if fw_root is not None else app / _FW_PATH
+        if not app.is_absolute() or not fw.is_absolute():
+            raise FrameworkRuntimeError("framework_root_must_be_absolute")
+        self.app_root = app.resolve()
+        self.fw_root = fw.resolve()
+
+    def worker_environment(
+        self, config: "Configuration", *, temp_root: Path, host: Mapping[str, str]
+    ) -> dict[str, str]:
+        """Build an allowlisted child environment without forwarding credentials."""
+        environment = {
+            name: host[name] for name in ("SYSTEMROOT", "WINDIR") if name in host
+        }
+        environment.update(
+            TEMP=str(temp_root),
+            TMP=str(temp_root),
+            PYTHON_DOTENV_DISABLED="1",
+            PYTHONDONTWRITEBYTECODE="1",
+            APP_PRESET=config.app_preset,
+            INPUT_LANGUAGE_CODE=config.input_language_code,
+            OUTPUT_LANGUAGE_CODE=config.output_language_code,
+            FRAMEWORK_VOICE_OUTPUT_PROVIDER=config.framework_voice_output_provider,
+        )
+        environment.update(dict.fromkeys(_FW_GUARDS, "0"))
+        environment.update(dict.fromkeys(_CREDENTIAL_KEYS, ""))
+        return environment
+
+    def text_chat_arguments(self, config: "Configuration") -> dict[str, str | Path]:
+        """Describe public argument intent without constructing a text session."""
+        return {
+            "preset": config.app_preset,
+            "provider": config.framework_provider,
+            "model": config.model,
+            "project_root": self.app_root,
+        }
+
+    def load_framework(self) -> ModuleType:
+        """Check the pinned package layout, loaded modules, origins, and version."""
+        return self._safe_call(self._load_framework, "framework_import_failed")
+
+    def _load_framework(self) -> ModuleType:
+        if not self.fw_root.is_dir():
+            raise FrameworkRuntimeError("framework_missing")
+        for name in FW_PACKAGES:
+            package = self.fw_root / name
+            if not (package / "__init__.py").is_file() or package.resolve() != package:
+                raise FrameworkRuntimeError("framework_package_invalid")
+        self._require_worker()
+        self.verify_loaded_origins()
+
+        # Check concrete packages on the existing import path before adding ours.
+        # An unloaded namespace directory (such as app characters/) cannot win
+        # against the explicitly selected regular FW package.
+        for name in FW_PACKAGES:
+            if name not in sys.modules:
+                spec = importlib.util.find_spec(name)
+                if spec is not None and spec.origin is not None:
+                    self._verify_path(name, spec.origin)
+        if str(self.fw_root) not in sys.path:
+            sys.path.insert(0, str(self.fw_root))
+        for name in FW_PACKAGES:
+            spec = importlib.util.find_spec(name)
+            if spec is None:
+                raise FrameworkRuntimeError("framework_package_invalid")
+            self._verify_path(name, spec.origin)
+            for location in spec.submodule_search_locations or ():
+                self._verify_path(name, location)
+
+        framework = importlib.import_module("framework")
+        self._verify_path("framework", getattr(framework, "__file__", None))
+        self.verify_loaded_origins()
+        if getattr(framework, "__version__", None) != FW_VERSION:
+            raise FrameworkRuntimeError("framework_version")
+        return framework
+
+    def _require_worker(self) -> None:
+        if (
+            not sys.flags.isolated
+            or not sys.dont_write_bytecode
+            or os.environ.get("PYTHON_DOTENV_DISABLED") != "1"
+            or any(os.environ.get(name) != "0" for name in _FW_GUARDS)
+            or any(os.environ.get(name) for name in _CREDENTIAL_KEYS)
+        ):
+            raise FrameworkRuntimeError("framework_offline_worker_required")
+
+    def _verify_path(self, name: str, path: str | None) -> None:
+        if path is None or not Path(path).resolve().is_relative_to(self.fw_root / name):
+            raise FrameworkRuntimeError("framework_origin_conflict")
+
+    def verify_loaded_origins(self) -> tuple[str, ...]:
+        """Verify origins of already loaded FW modules, without importing others."""
+        observed = set()
+        for name, module in tuple(sys.modules.items()):
+            top = name.partition(".")[0]
+            if top not in FW_PACKAGES:
+                continue
+            self._verify_path(top, getattr(module, "__file__", None))
+            spec = getattr(module, "__spec__", None)
+            if spec is not None:
+                self._verify_path(top, spec.origin)
+            for path in getattr(module, "__path__", ()):
+                self._verify_path(top, path)
+            observed.add(top)
+        return tuple(sorted(observed))
+
+    def create_text_chat_session(self, config: "Configuration") -> None:
+        """Reject real LLM before any FW factory or SDK can be reached."""
+        self._reject_real(config, "llm")
+
+    def create_voice_input_session(
+        self, config: "Configuration", *, real: bool = False, project_root: Path | None = None
+    ) -> object:
+        if real:
+            self._reject_real(config, "stt")
+        fw = self.load_framework()
+        return self._safe_call(
+            lambda: fw.create_voice_input_session(
+                project_root=self.app_root if project_root is None else project_root,
+                language=config.input_language_code,
+                real_stt_enabled=False,
+                allow_provider_execution=False,
+                credential_env={},
+                allow_provider_sdk_import=False,
+                allow_provider_client_creation=False,
+                allow_real_provider_execution=False,
+            ),
+            "framework_voice_input_failed",
+        )
+
+    def create_voice_output_session(
+        self, config: "Configuration", *, real: bool = False, project_root: Path | None = None
+    ) -> object:
+        if real:
+            self._reject_real(config, "tts")
+        fw = self.load_framework()
+        return self._safe_call(
+            lambda: fw.create_voice_output_session(
+                project_root=self.app_root if project_root is None else project_root,
+                real_tts_enabled=False,
+            ),
+            "framework_voice_output_failed",
+        )
+
+    @staticmethod
+    def _reject_real(config: "Configuration", kind: Literal["llm", "stt", "tts"]) -> None:
+        if not config.allow_real_api or (kind == "tts" and not config.allow_real_tts):
+            raise FrameworkRuntimeError("real_api_disabled")
+        raise FrameworkRuntimeError("offline_execution_only")
+
+    @staticmethod
+    def _safe_call(operation: Callable[[], _Result], code: str) -> _Result:
+        try:
+            return operation()
+        except FrameworkRuntimeError:
+            raise
+        except Exception:
+            pass
+        raise FrameworkRuntimeError(code)
