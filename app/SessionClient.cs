@@ -110,12 +110,14 @@ namespace VoiceMystery
         internal readonly PublicSession State;
         internal readonly string ReplyText;
         internal readonly HistoryPage History;
+        internal readonly string ProposalId;
 
-        internal SessionResponse(PublicSession state, string replyText, HistoryPage history = null)
+        internal SessionResponse(PublicSession state, string replyText, HistoryPage history = null, string proposalId = null)
         {
             State = state;
             ReplyText = replyText;
             History = history;
+            ProposalId = proposalId;
         }
     }
 
@@ -129,11 +131,13 @@ namespace VoiceMystery
     {
         private const int RequestTimeout = 5000;
         private const int HistoryPageSize = 20;
+        private const int CommittedReplyLimit = 5008;
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
         private static readonly HashSet<string> ErrorCodes = new HashSet<string>(StringComparer.Ordinal)
         {
             "invalid_request", "unsupported_protocol", "unknown_command", "scenario_invalid",
-            "session_mismatch", "state_conflict", "invalid_phase", "internal_error"
+            "session_mismatch", "state_conflict", "invalid_phase", "internal_error",
+            "proposal_pending", "proposal_mismatch", "request_conflict"
         };
 
         internal static readonly string RepositoryRoot = Path.GetFullPath(
@@ -147,9 +151,12 @@ namespace VoiceMystery
             return (await SendRequestAsync(command, current, null)).State;
         }
 
-        internal Task<SessionResponse> InvestigateAsync(PublicSession current, string text)
+        internal async Task<SessionResponse> InvestigateAsync(PublicSession current, string text)
         {
-            return SendRequestAsync("investigate", current, new Dictionary<string, object> { { "text", text } });
+            SessionResponse proposal = await SendRequestAsync("investigate", current,
+                new Dictionary<string, object> { { "text", text } });
+            return await SendRequestAsync("commit_turn", current,
+                new Dictionary<string, object> { { "proposal_id", proposal.ProposalId } });
         }
 
         internal async Task<HistoryPage> GetHistoryAsync(PublicSession current, int? beforeTurn)
@@ -322,6 +329,15 @@ namespace VoiceMystery
                     && (code == "conversation_unavailable" || code == "reply_invalid")));
                 throw new SessionRejectedException(code);
             }
+            if (command == "investigate")
+            {
+                Require(status == "proposed" && current != null && current.Phase == "INVESTIGATING"
+                    && Text(outer["session_id"]) == current.Id && Number(outer["state_version"]) == current.Version);
+                string proposalId = Text(Object(payload, "proposal_id")["proposal_id"]);
+                Guid proposalGuid;
+                Require(Guid.TryParseExact(proposalId, "D", out proposalGuid) && proposalId[14] == '4');
+                return new SessionResponse(null, null, proposalId: proposalId);
+            }
             Require(status == "ok");
             if (command == "shutdown")
             {
@@ -337,11 +353,11 @@ namespace VoiceMystery
             }
 
             string replyText = null;
-            if (command == "investigate")
+            if (command == "commit_turn")
             {
                 var investigation = Object(payload, "state", "reply_text");
                 replyText = Text(investigation["reply_text"]);
-                Require(!String.IsNullOrWhiteSpace(replyText) && TextWithinLimit(replyText, 800));
+                Require(!String.IsNullOrWhiteSpace(replyText) && TextWithinLimit(replyText, CommittedReplyLimit));
                 payload = investigation["state"];
             }
             var state = Object(payload, "session_id", "scenario_id", "phase", "state_version", "turn_count",
@@ -353,6 +369,8 @@ namespace VoiceMystery
             string backgroundAssetId = Text(state["background_asset_id"]);
             int turnCount = Number(state["turn_count"]);
             Require(turnCount >= 0);
+            if (command == "commit_turn")
+                Require(current != null && turnCount == current.TurnCount + 1);
 
             string id = Text(state["session_id"]);
             int version = Number(state["state_version"]);

@@ -16,7 +16,8 @@ from bridge.text_conversation import FrameworkTextProvider, TextConversation, Te
 _SCENARIO = _ROOT / "scenarios" / "fixed" / "case_001.json"
 _VERSION = 1
 _KEYS = {"protocol_version", "request_id", "session_id", "expected_state_version", "command", "payload"}
-_COMMANDS = {"new_game", "start_investigation", "investigate", "get_state", "get_history", "close_game", "shutdown"}
+_COMMANDS = {"new_game", "start_investigation", "investigate", "commit_turn", "cancel_turn",
+             "get_state", "get_history", "close_game", "shutdown"}
 
 
 class _JSONObject(dict):
@@ -78,6 +79,9 @@ def _handle(manager, line, conversation):
     elif command == "get_history":
         if payload.keys() != {"before_turn"}:
             return _error(request_id, "invalid_request")
+    elif command in ("commit_turn", "cancel_turn"):
+        if payload.keys() != {"proposal_id"} or not _identifier(payload["proposal_id"]):
+            return _error(request_id, "invalid_request")
     elif payload:
         return _error(request_id, "invalid_request")
     if version != _VERSION:
@@ -91,19 +95,24 @@ def _handle(manager, line, conversation):
     elif session_id is None or (expected is None) != (command == "get_state"):
         return _error(request_id, "invalid_request")
 
-    if command == "shutdown":
-        return _response(request_id, "ok", {}), True
     try:
+        if command != "commit_turn":
+            manager.reject_committed_request_reuse(request_id)
+        if command == "shutdown":
+            return _response(request_id, "ok", {}), True
         if command == "get_history":
             history = manager.get_history(session_id, expected, payload["before_turn"])
             return _response(request_id, "ok", history, session_id, expected), False
         if command == "investigate":
-            def respond(snapshot, question):
-                return conversation.respond(snapshot, question, intent_vocabulary=manager.get_intent_vocabulary(session_id))
-
-            state, reply = manager.investigate(session_id, expected, payload["text"], respond)
-            return _response(request_id, "ok", {"state": state, "reply_text": reply},
-                             state["session_id"], state["state_version"]), False
+            proposal_id = manager.propose_turn(session_id, expected, payload["text"], conversation)
+            return _response(request_id, "proposed", {"proposal_id": proposal_id}, session_id, expected), False
+        if command == "commit_turn":
+            committed = manager.commit_turn(session_id, expected, payload["proposal_id"], request_id)
+            state = committed["state"]
+            return _response(request_id, "ok", committed, state["session_id"], state["state_version"]), False
+        if command == "cancel_turn":
+            manager.cancel_turn(session_id, expected, payload["proposal_id"])
+            return _response(request_id, "ok", {}, session_id, expected), False
         if command == "new_game":
             state = manager.new_game(_SCENARIO)
         elif command == "get_state":

@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from game.clue_state import ClueState, register_clues
 from game.disclosure_rules import select_disclosure_candidates
-from game.investigation_context import PreparedInvestigation, project_investigation_evidence
+from game.investigation_context import PreparedInvestigation, finalize_reply_text, project_investigation_evidence
 from game.scenario_schema import JsonValue
 from game.scenario_validation import load_validated_scenario
 
@@ -30,6 +30,9 @@ _MESSAGES = {
     "session_mismatch": "The game session is not active.",
     "state_conflict": "The expected game state version does not match.",
     "invalid_phase": "The operation is unavailable in the current game phase.",
+    "proposal_pending": "An investigation proposal is already pending.",
+    "proposal_mismatch": "The investigation proposal is not pending.",
+    "request_conflict": "The commit request ID was used with different content.",
 }
 _HISTORY_PAGE_SIZE = 20
 
@@ -43,6 +46,20 @@ class GameSessionError(ValueError):
 
 
 @dataclass(frozen=True, slots=True)
+class _PendingTurn:
+    proposal_id: str
+    prepared: PreparedInvestigation
+
+
+@dataclass(frozen=True, slots=True)
+class _CommittedTurn:
+    request_id: str
+    proposal_id: str
+    base_state_version: int
+    payload_json: str
+
+
+@dataclass(frozen=True, slots=True)
 class _Session:
     session_id: str
     scenario: _FrozenObject
@@ -53,6 +70,8 @@ class _Session:
     turn_count: int = 0
     conversation_history: tuple[tuple[str, str], ...] = ()
     deduction_result: None = None
+    pending_turn: _PendingTurn | None = None
+    last_commit: _CommittedTurn | None = None
 
 
 def _freeze_object(value: dict[str, JsonValue]) -> _FrozenObject:
@@ -171,8 +190,10 @@ class GameSessionManager:
     ) -> tuple[dict[str, JsonValue], str]:
         """Commit one question and validated reply against the original session version."""
         current = self._require_transition(session_id, expected_state_version, ("INVESTIGATING",))
+        self._require_no_pending(current)
         reply = respond(_public_state(current), question)
         current = self._require_transition(session_id, expected_state_version, ("INVESTIGATING",))
+        self._require_no_pending(current)
         session = replace(
             current,
             state_version=current.state_version + 1,
@@ -196,10 +217,72 @@ class GameSessionManager:
             self._require_transition(session_id, expected_state_version, ("INVESTIGATING",))
             candidates = select_disclosure_candidates(current.scenario, current.clue_state, result.intent_ids)
             evidence = project_investigation_evidence(current.scenario, current.clue_state, candidates)
-            reply = conversation.reply_with_materials(snapshot, question, evidence)
+            reply = finalize_reply_text(evidence, conversation.reply_with_materials(snapshot, question, evidence))
 
         self._require_transition(session_id, expected_state_version, ("INVESTIGATING",))
         return PreparedInvestigation(session_id, expected_state_version, question, reply, candidates)
+
+    def propose_turn(
+        self, session_id: str, expected_state_version: int, question: str, conversation: "TextConversation",
+    ) -> str:
+        current = self._require_transition(session_id, expected_state_version, ("INVESTIGATING",))
+        self._require_no_pending(current)
+        prepared = self.prepare_investigation(session_id, expected_state_version, question, conversation)
+        current = self._require_transition(session_id, expected_state_version, ("INVESTIGATING",))
+        self._require_no_pending(current)
+        pending = _PendingTurn(str(uuid4()), prepared)
+        self._session = replace(current, pending_turn=pending)
+        return pending.proposal_id
+
+    def commit_turn(
+        self, session_id: str, expected_state_version: int, proposal_id: str, request_id: str,
+    ) -> dict[str, JsonValue]:
+        current = self._require_session(session_id)
+        prior = current.last_commit
+        if prior is not None and prior.request_id == request_id:
+            if (type(expected_state_version) is not int or expected_state_version != prior.base_state_version
+                    or proposal_id != prior.proposal_id):
+                raise GameSessionError("request_conflict")
+            return json.loads(prior.payload_json)
+
+        current = self._require_transition(session_id, expected_state_version, ("INVESTIGATING",))
+        prepared = self._require_proposal(current, proposal_id).prepared
+        session = replace(
+            current,
+            clue_state=register_clues(current.scenario, current.clue_state, prepared.candidate_clue_ids),
+            state_version=current.state_version + 1,
+            turn_count=current.turn_count + 1,
+            conversation_history=(*current.conversation_history, (prepared.question, prepared.reply_text)),
+            pending_turn=None,
+        )
+        payload = {"state": _public_state(session), "reply_text": prepared.reply_text}
+        committed = _CommittedTurn(request_id, proposal_id, expected_state_version, json.dumps(payload))
+        self._session = replace(session, last_commit=committed)
+        return payload
+
+    def cancel_turn(self, session_id: str, expected_state_version: int, proposal_id: str) -> None:
+        current = self._require_transition(session_id, expected_state_version, ("INVESTIGATING",))
+        self._require_proposal(current, proposal_id)
+        self._session = replace(current, pending_turn=None)
+
+    def reject_committed_request_reuse(self, request_id: str) -> None:
+        """Reserve the active session's last commit request ID for commit replay."""
+        session = self._session
+        if (session is not None and session.last_commit is not None
+                and request_id == session.last_commit.request_id):
+            raise GameSessionError("request_conflict")
+
+    @staticmethod
+    def _require_no_pending(session: _Session) -> None:
+        if session.pending_turn is not None:
+            raise GameSessionError("proposal_pending")
+
+    @staticmethod
+    def _require_proposal(session: _Session, proposal_id: str) -> _PendingTurn:
+        pending = session.pending_turn
+        if pending is None or pending.proposal_id != proposal_id:
+            raise GameSessionError("proposal_mismatch")
+        return pending
 
     def close_game(self, session_id: str, expected_state_version: int) -> dict[str, JsonValue]:
         """Return a final confirmation and invalidate the session identifier."""

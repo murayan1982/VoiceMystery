@@ -3,17 +3,18 @@
 from dataclasses import FrozenInstanceError
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
 from bridge.framework_runtime import FrameworkRuntime, FrameworkRuntimeError
 from bridge.provider_contract import LLMRequest, LLMRole, ResultStatus
+from bridge.session_ipc import _handle
 from bridge.text_conversation import (
     FrameworkTextProvider, PRIVATE_REQUEST_REPLY, TextConversation, TextConversationError,
 )
 from game.game_session import GameSessionError, GameSessionManager
-from bridge.session_ipc import _handle
 from tests.fakes.fake_llm import FakeLLM
 from tests.fakes.scripted_response import ScriptedResponse
 
@@ -27,8 +28,12 @@ def _fake(*responses):
     return FakeLLM({_ROLE: responses})
 
 
-def _success(text=_REPLY):
-    return ScriptedResponse(ResultStatus.SUCCESS, json.dumps({"reply_text": text}, ensure_ascii=False))
+def _reply_fields(text=_REPLY, **changes):
+    return dict(reply_text=text, used_fact_ids=[], used_testimony_ids=[], expression="normal") | changes
+
+
+def _success(text=_REPLY, **changes):
+    return ScriptedResponse(ResultStatus.SUCCESS, json.dumps(_reply_fields(text, **changes), ensure_ascii=False))
 
 
 class TextConversationTests(unittest.TestCase):
@@ -132,9 +137,9 @@ class TextConversationTests(unittest.TestCase):
         before = self.manager.start_investigation(self.session, 0)
         bad_replies = (
             "not JSON", "{}", "[]", '{"reply_text":"a","reply_text":"b"}',
-            '{"reply_text":"a","evidence":[]}', '{"reply_text":null}', '{"reply_text":42}',
-            '{"reply_text":" \\n"}', '{"reply_text":"\\ud800"}',
-            json.dumps({"reply_text": "😀" * 801}),
+            json.dumps(_reply_fields(evidence=[])), json.dumps(_reply_fields(None)), json.dumps(_reply_fields(42)),
+            json.dumps(_reply_fields(" \n")), json.dumps(_reply_fields("\ud800")),
+            json.dumps(_reply_fields("😀" * 801)),
         )
         for raw in bad_replies:
             with self.subTest(raw=raw[:40]):
@@ -243,9 +248,10 @@ class InvestigationPreparationTests(unittest.TestCase):
         question = "予備鍵の受取記録はありますか。"
         provider = _preparation_provider(_analysis("ask_key"), _success("記録を確認できます。"))
         prepared = self.prepare(provider, question)
+        canonical = self.official.scenario["clues"][1]["canonical_evidence"]
         self.assertEqual((prepared.session_id, prepared.base_state_version, prepared.question, prepared.reply_text,
                           prepared.candidate_clue_ids),
-                         (self.session, 2, question, "記録を確認できます。", ("CL-002",)))
+                         (self.session, 2, question, canonical, ("CL-002",)))
         with self.assertRaises(FrozenInstanceError):
             prepared.candidate_clue_ids = ()
 
@@ -374,23 +380,95 @@ class InvestigationPreparationTests(unittest.TestCase):
         self.assertEqual(self.manager.get_state(self.session), dict(self.before, state_version=3, turn_count=2))
         self.assertEqual(self.manager.get_history(self.session, 3)["entries"][-1]["reply"], "別の回答。")
 
-    def test_normal_ipc_investigation_uses_existing_reply_path_without_preparation(self):
+    def test_ipc_investigation_hides_prepared_material_until_commit(self):
         provider = _preparation_provider(_analysis("ask_key"), _success())
         question = "予備鍵の記録はありますか。"
         wire = {
             "protocol_version": 1, "request_id": "investigate-test", "session_id": self.session,
             "expected_state_version": 2, "command": "investigate", "payload": {"text": question},
         }
-        with patch.object(self.manager, "prepare_investigation") as prepare:
-            response, shutdown = _handle(self.manager, json.dumps(wire).encode("utf-8"), TextConversation(provider))
-        prepare.assert_not_called()
+        service = TextConversation(provider)
+        response, shutdown = _handle(self.manager, json.dumps(wire).encode("utf-8"), service)
         self.assertFalse(shutdown)
+        proposal_id = response["payload"]["proposal_id"]
         self.assertEqual(response, {
             "protocol_version": 1, "request_id": "investigate-test", "session_id": self.session,
-            "status": "ok", "state_version": 3,
-            "payload": {"state": dict(self.before, state_version=3, turn_count=2), "reply_text": _REPLY},
+            "status": "proposed", "state_version": 2, "payload": {"proposal_id": proposal_id},
         })
-        prompt = provider.calls[1].prompt
-        self.assertIsInstance(json.loads(prompt)["evidence"], list)
-        self.assertNotIn("CL-002", prompt)
-        self.assertNotIn("受取・返却簿", prompt)
+        self.assertEqual(self.manager.get_state(self.session), self.before)
+        self.assertEqual(self.manager.get_history(self.session, 2), self.history)
+        commit = dict(wire, request_id="commit-test", command="commit_turn", payload={"proposal_id": proposal_id})
+        response, _ = _handle(self.manager, json.dumps(commit).encode("utf-8"), service)
+        self.assertEqual(response["status"], "ok")
+        self.assertEqual(response["state_version"], 3)
+        self.assertEqual(response["payload"]["reply_text"], self.official.scenario["clues"][1]["canonical_evidence"])
+
+    def test_rejects_invalid_reply_fields_even_when_candidates_are_eligible(self):
+        valid = _reply_fields()
+        malformed = [
+            "not JSON", json.dumps({"reply_text": _REPLY}), json.dumps(valid | {"extra": None}),
+            json.dumps(valid)[:-1] + ',"expression":"normal"}',
+            *[json.dumps(valid | fields) for fields in (
+                {"used_fact_ids": ["FT-007"]}, {"used_fact_ids": ["FT-999"]},
+                {"used_fact_ids": ["FT-001", "FT-001"]}, {"used_fact_ids": ["FT-001"] * 25},
+                {"used_fact_ids": [None]}, {"used_fact_ids": "FT-001"},
+                {"used_testimony_ids": ["TS-003"]}, {"used_testimony_ids": ["TS-999"]},
+                {"used_testimony_ids": ["TS-002", "TS-002"]}, {"used_testimony_ids": ["TS-002"] * 13},
+                {"used_testimony_ids": [1]}, {"used_testimony_ids": None},
+                {"expression": "happy"}, {"expression": False},
+            )],
+        ]
+        for raw in malformed:
+            with self.subTest(raw=raw[:100]):
+                provider = _preparation_provider(_analysis("ask_key", "ask_sale"), ScriptedResponse(ResultStatus.SUCCESS, raw))
+                with self.assertRaises(TextConversationError) as raised:
+                    self.manager.propose_turn(self.session, 2, _QUESTION, TextConversation(provider))
+                self.assertEqual(raised.exception.code, "reply_invalid")
+                self.assert_unchanged()
+
+    def test_allowed_ids_in_both_sections_and_canonical_text_in_scenario_order(self):
+        provider = _preparation_provider(_analysis("ask_sale", "ask_key"), _success(
+            used_fact_ids=["FT-001", "FT-003", "FT-006"], used_testimony_ids=["TS-002"],
+        ))
+        prepared = self.prepare(provider)
+        self.assertEqual(prepared.candidate_clue_ids, ("CL-002", "CL-004"))
+        self.assertEqual(prepared.reply_text, "\n\n".join(
+            self.official.scenario["clues"][index]["canonical_evidence"] for index in (1, 3)
+        ))
+        self.assert_unchanged()
+
+    def test_commit_preparation_failure_keeps_pending_turn_and_official_state(self):
+        provider = _preparation_provider(_analysis("ask_sale"), _success())
+        proposal = self.manager.propose_turn(self.session, 2, _QUESTION, TextConversation(provider))
+        pending = self.manager._session
+        with patch("game.game_session._public_state", side_effect=RuntimeError("projection failed")):
+            with self.assertRaises(RuntimeError):
+                self.manager.commit_turn(self.session, 2, proposal, "commit-test")
+        self.assertIs(self.manager._session, pending)
+        self.assertEqual(self.manager.get_state(self.session), self.before)
+        self.assertEqual(self.manager.get_history(self.session, 2), self.history)
+        committed = self.manager.commit_turn(self.session, 2, proposal, "commit-test")
+        self.assertEqual(committed["state"]["state_version"], 3)
+        self.assertEqual(committed["state"]["turn_count"], 2)
+        self.assertEqual(self.manager._session.clue_state.revealed_testimony_ids, {"TS-002"})
+
+    def test_combined_canonical_reply_can_reach_5008_codepoints(self):
+        case = json.loads(_CASE.read_text(encoding="utf-8"))
+        for clue in case["clues"]:
+            clue["canonical_evidence"] = "証" * 999 + clue["id"][-1]
+        for rule in case["disclosure_rules"]:
+            rule["conditions"] = {"type": "intent_matches", "intent_ids": ["ask_key"]}
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "case.json"
+            path.write_text(json.dumps(case), encoding="utf-8")
+            session_id = self.manager.new_game(path)["session_id"]
+        self.manager.start_investigation(session_id, 0)
+        analysis = ScriptedResponse(ResultStatus.SUCCESS, json.dumps({
+            "intent_ids": ["ask_key"], "referenced_clue_ids": [], "interaction_style": "neutral", "confidence": 1,
+        }))
+        provider = _preparation_provider(analysis, _success("😀" * 800))
+        proposal = self.manager.propose_turn(session_id, 1, "鍵について聞きます。", TextConversation(provider))
+        payload = self.manager.commit_turn(session_id, 1, proposal, "large-reply")
+        reply = payload["reply_text"]
+        self.assertEqual(len(reply), 5008)
+        self.assertEqual(reply, "\n\n".join(clue["canonical_evidence"] for clue in case["clues"]))

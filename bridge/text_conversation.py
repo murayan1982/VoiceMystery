@@ -43,17 +43,27 @@ def valid_question(text: object) -> bool:
     return _valid_text(text, QUESTION_LIMIT)
 
 
-def _reply_text(raw: str) -> str:
+def _valid_reference_ids(value: object, allowed: set[str], limit: int) -> bool:
+    return (isinstance(value, list) and len(value) <= limit
+            and all(isinstance(item, str) and item in allowed for item in value)
+            and len(set(value)) == len(value))
+
+
+def _reply_text(raw: str, fact_ids: set[str], testimony_ids: set[str]) -> str:
     try:
         reply = json.loads(raw, object_pairs_hook=unique_json_object)
     except (ValueError, TypeError, RecursionError):
         raise TextConversationError("reply_invalid") from None
-    if not isinstance(reply, dict) or reply.keys() != {"reply_text"}:
+    if not isinstance(reply, dict) or reply.keys() != {"reply_text", "used_fact_ids", "used_testimony_ids", "expression"}:
         raise TextConversationError("reply_invalid")
     text = reply["reply_text"]
     if not _valid_text(text, REPLY_LIMIT) or any(
         (ord(char) < 32 and char not in "\t\n\r") or char in "\ufffe\uffff" for char in text
     ):
+        raise TextConversationError("reply_invalid")
+    if (reply["expression"] != "normal"
+            or not _valid_reference_ids(reply["used_fact_ids"], fact_ids, 24)
+            or not _valid_reference_ids(reply["used_testimony_ids"], testimony_ids, 12)):
         raise TextConversationError("reply_invalid")
     return text
 
@@ -112,7 +122,10 @@ class TextConversation:
         if (not isinstance(result, ProviderResult) or result.request_id != request.request_id
                 or result.status is not ResultStatus.SUCCESS):
             raise TextConversationError("conversation_unavailable")
-        return _reply_text(result.value)
+        sections = evidence.values() if isinstance(evidence, dict) else ()
+        fact_ids = {fact["id"] for section in sections for fact in section["facts"]}
+        testimony_ids = {testimony["id"] for section in sections for testimony in section["testimonies"]}
+        return _reply_text(result.value, fact_ids, testimony_ids)
 
 
 class FrameworkTextProvider:

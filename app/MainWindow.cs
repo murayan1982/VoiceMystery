@@ -109,13 +109,15 @@ namespace VoiceMystery
         private void ShowInvestigation()
         {
             ResetPage(session.Title, "InvestigationHeading");
-            InsertContent(InvestigationColumns(ScenePanel(), EvidencePanel()));
+            var evidence = new StackPanel();
+            PopulateEvidence(evidence);
+            InsertContent(InvestigationColumns(ScenePanel(), evidence));
             var latestReply = Label("", 19, TextBrush);
             latestReply.Visibility = Visibility.Collapsed;
             latestReply.Margin = new Thickness(0, 20, 0, 0);
             AutomationProperties.SetAutomationId(latestReply, "LatestReply");
             InsertContent(latestReply);
-            InsertContent(DraftPanel(latestReply));
+            InsertContent(DraftPanel(latestReply, evidence));
             AddAction("会話履歴", "OpenHistory", OpenHistory, false);
             AddReturnAction();
         }
@@ -302,9 +304,9 @@ namespace VoiceMystery
             catch (COMException) { return null; }
         }
 
-        private StackPanel EvidencePanel()
+        private void PopulateEvidence(StackPanel panel)
         {
-            var panel = new StackPanel();
+            panel.Children.Clear();
             panel.Children.Add(Label("公開済みの証拠", 22, AccentBrush));
             foreach (PublicClue clue in session.Clues)
             {
@@ -322,10 +324,9 @@ namespace VoiceMystery
                     Padding = new Thickness(18), Margin = new Thickness(0, 10, 0, 0), Child = stack
                 });
             }
-            return panel;
         }
 
-        private StackPanel DraftPanel(TextBlock latestReply)
+        private StackPanel DraftPanel(TextBlock latestReply, StackPanel evidence)
         {
             var panel = new StackPanel { Margin = new Thickness(0, 22, 0, 0) };
             var heading = Label("質問の下書き", 20, AccentBrush);
@@ -362,6 +363,7 @@ namespace VoiceMystery
                     if (closing)
                         return;
                     session = response.State;
+                    PopulateEvidence(evidence);
                     latestReply.Text = response.ReplyText;
                     latestReply.Visibility = Visibility.Visible;
                     input.Clear();

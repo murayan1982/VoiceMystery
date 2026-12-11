@@ -6,7 +6,7 @@ from typing import Any
 
 from game.clue_state import ClueState
 
-__all__ = ["PreparedInvestigation", "project_investigation_evidence"]
+__all__ = ["PreparedInvestigation", "finalize_reply_text", "project_investigation_evidence"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -16,6 +16,12 @@ class PreparedInvestigation:
     question: str = field(repr=False)
     reply_text: str = field(repr=False)
     candidate_clue_ids: tuple[str, ...]
+
+
+def finalize_reply_text(evidence: dict, validated_reply: str) -> str:
+    """Use the canonical text of newly disclosed clues in scenario order."""
+    candidates = evidence["candidates"]["clues"]
+    return "\n\n".join(clue["canonical_evidence"] for clue in candidates) if candidates else validated_reply
 
 
 def project_investigation_evidence(

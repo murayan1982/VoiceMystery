@@ -29,7 +29,8 @@ from tests.fakes.scripted_response import ScriptedResponse
 intent = ScriptedResponse(ResultStatus.SUCCESS,
     '{"intent_ids":[],"referenced_clue_ids":[],"interaction_style":"neutral","confidence":0}')
 provider = FakeLLM({LLMRole.INTENT_ANALYZER: [intent] * 3, LLMRole.CHARACTER_RESPONDER: [
-    ScriptedResponse(ResultStatus.SUCCESS, '{"reply_text":"窓は内側から施錠されていました。"}'),
+    ScriptedResponse(ResultStatus.SUCCESS, '{"reply_text":"窓は内側から施錠されていました。",'
+                     '"used_fact_ids":[],"used_testimony_ids":[],"expression":"normal"}'),
     ScriptedResponse(ResultStatus.SUCCESS, '{"reply_text":"a","reply_text":"b"}'),
     ScriptedResponse(ResultStatus.PROVIDER_ERROR),
 ]})
@@ -48,7 +49,8 @@ role = LLMRole.CHARACTER_RESPONDER
 analyzer = FakeLLM({LLMRole.INTENT_ANALYZER: [ScriptedResponse(ResultStatus.SUCCESS,
     '{"intent_ids":[],"referenced_clue_ids":[],"interaction_style":"neutral","confidence":0}')] * 50})
 normal = FakeLLM({role: [
-    ScriptedResponse(ResultStatus.SUCCESS, json.dumps({'reply_text': f'返信 {number}\\n次の行'}))
+    ScriptedResponse(ResultStatus.SUCCESS, json.dumps({'reply_text': f'返信 {number}\\n次の行',
+        'used_fact_ids': [], 'used_testimony_ids': [], 'expression': 'normal'}))
     for number in range(1, 46)
 ]})
 failures = FakeLLM({role: [
@@ -61,6 +63,42 @@ class Provider:
             return analyzer.generate(request)
         question = json.loads(request.prompt)['question']
         return (failures if question.startswith('検証用失敗') else normal).generate(request)
+raise SystemExit(session_ipc.main(TextConversation(Provider())))
+"""
+_TURN_WORKER = """
+import json
+import sys
+sys.path.insert(0, sys.argv[1])
+from bridge import session_ipc
+from bridge.provider_contract import LLMRole, ResultStatus
+from bridge.text_conversation import TextConversation
+from tests.fakes.fake_llm import FakeLLM
+from tests.fakes.scripted_response import ScriptedResponse
+class Provider:
+    def generate(self, request):
+        context = json.loads(request.prompt)
+        question = context['question']
+        if request.role is LLMRole.INTENT_ANALYZER:
+            intents = [intent for term, intent in (
+                ('鍵', 'ask_key'), ('アリバイ', 'ask_alibi'), ('売却', 'ask_sale'),
+            ) if term in question]
+            raw = json.dumps(dict(intent_ids=intents, referenced_clue_ids=[], interaction_style='neutral', confidence=1))
+        else:
+            evidence = context['evidence']
+            fact_ids = [fact['id'] for section in evidence.values() for fact in section['facts']]
+            testimony_ids = [item['id'] for section in evidence.values() for item in section['testimonies']]
+            value = dict(reply_text='モデル生成文', used_fact_ids=fact_ids, used_testimony_ids=testimony_ids, expression='normal')
+            if '不正事実' in question:
+                value['used_fact_ids'] = ['FT-007']
+            if '不正証言' in question:
+                value['used_testimony_ids'] = ['TS-003']
+            if '不正表情' in question:
+                value['expression'] = 'happy'
+            if '余分なキー' in question:
+                value['clues'] = ['CL-005']
+            raw = 'not JSON' if '不正JSON' in question else json.dumps(value)
+        fake = FakeLLM({request.role: [ScriptedResponse(ResultStatus.SUCCESS, raw)]})
+        return fake.generate(request)
 raise SystemExit(session_ipc.main(TextConversation(Provider())))
 """
 _INTENT_WORKER = """
@@ -85,7 +123,8 @@ provider = FakeLLM({
         ScriptedResponse(ResultStatus.SUCCESS,
             '{"intent_ids":["ask_library"],"referenced_clue_ids":["CL-005"],"interaction_style":"neutral","confidence":1}'),
     ],
-    responder: [ScriptedResponse(ResultStatus.SUCCESS, '{"reply_text":"公開資料を確認しましょう。"}')] * 2,
+    responder: [ScriptedResponse(ResultStatus.SUCCESS, '{"reply_text":"公開資料を確認しましょう。",'
+        '"used_fact_ids":[],"used_testimony_ids":[],"expression":"normal"}')] * 2,
 })
 class Provider:
     def generate(self, request):
@@ -157,6 +196,25 @@ class _SessionIPCProcess(unittest.TestCase):
 
     def _send(self, request):
         return self._exchange(json.dumps(request, ensure_ascii=False).encode("utf-8"))[0]
+
+    def _propose(self, request):
+        response = self._send(request)
+        self.assertEqual(response["status"], "proposed")
+        proposal_id = response["payload"]["proposal_id"]
+        self.assertEqual(response, {
+            "protocol_version": 1, "request_id": request["request_id"], "session_id": request["session_id"],
+            "status": "proposed", "state_version": request["expected_state_version"],
+            "payload": {"proposal_id": proposal_id},
+        })
+        return self._request("commit_turn", session_id=request["session_id"],
+                             expected_state_version=request["expected_state_version"], payload={"proposal_id": proposal_id})
+
+    def _investigate(self, request):
+        commit = self._propose(request)
+        response = self._send(commit)
+        self.assertEqual(response["request_id"], commit["request_id"])
+        self.assertEqual(response["status"], "ok")
+        return response
 
     def _game(self, command, **fields):
         request = self._request(command, **fields)
@@ -288,7 +346,7 @@ class SessionIPCTests(_SessionIPCProcess):
         self._assert_error(self._send(request), "conversation_unavailable", request["request_id"])
         self.assertEqual(self._game("get_state", session_id=session), initial)
         request = dict(request, request_id=str(uuid4()), payload={"text": "未公開の資料を見せてください。"})
-        response = self._send(request)
+        response = self._investigate(request)
         self.assertEqual(response["status"], "ok")
         self.assertIn("公開されている資料", response["payload"]["reply_text"])
         self.assertEqual(response["payload"]["state"]["turn_count"], 1)
@@ -311,10 +369,11 @@ class TextSessionIPCTests(_SessionIPCProcess):
         request = self._question(session, 0, {"text": "窓の様子を教えてください。"})
         self._assert_error(self._send(request), "state_conflict", request["request_id"])
         request = self._question(session, 1, {"text": "窓の様子を教えてください。"})
-        response = self._send(request)
+        commit = self._propose(request)
+        response = self._send(commit)
         snapshot = dict(initial, turn_count=1, state_version=2)
         self.assertEqual(response, {
-            "protocol_version": 1, "request_id": request["request_id"], "session_id": session,
+            "protocol_version": 1, "request_id": commit["request_id"], "session_id": session,
             "status": "ok", "state_version": 2,
             "payload": {"state": snapshot, "reply_text": "窓は内側から施錠されていました。"},
         })
@@ -326,7 +385,7 @@ class TextSessionIPCTests(_SessionIPCProcess):
         briefing = self._game("new_game")
         session = briefing["session_id"]
         self._game("start_investigation", session_id=session, expected_state_version=0)
-        prior = self._send(self._question(session, 1, {"text": "窓は開いていましたか。"}))["payload"]["state"]
+        prior = self._investigate(self._question(session, 1, {"text": "窓は開いていましたか。"}))["payload"]["state"]
         for code in ("reply_invalid", "conversation_unavailable"):
             request = self._question(session, 2, {"text": "扉について教えてください。"})
             self._assert_error(self._send(request), code, request["request_id"])
@@ -343,7 +402,7 @@ class TextSessionIPCTests(_SessionIPCProcess):
         duplicated = json.dumps(request).replace('"text": "placeholder"', '"text":"a","text":"b"')
         self._assert_error(self._exchange(duplicated.encode())[0], "invalid_request", request["request_id"])
         request = self._question(session, 1, {"text": "😀" * 1000})
-        self.assertEqual(self._send(request)["status"], "ok")
+        self.assertEqual(self._investigate(request)["status"], "ok")
 
 
 class HistorySessionIPCTests(_SessionIPCProcess):
@@ -375,7 +434,7 @@ class HistorySessionIPCTests(_SessionIPCProcess):
 
     def _commit_numbered(self, snapshot, turn):
         entry = self._entry(turn)
-        reply = self._send(self._question(snapshot, entry["question"]))
+        reply = self._investigate(self._question(snapshot, entry["question"]))
         self.assertEqual(reply["status"], "ok")
         self.assertEqual(reply["payload"]["reply_text"], entry["reply"])
         return reply["payload"]["state"]
@@ -418,7 +477,7 @@ class HistorySessionIPCTests(_SessionIPCProcess):
             request = self._question(snapshot, "検証用失敗 " + code)
             self._assert_error(self._send(request), code, request["request_id"])
         fixed_question = "未公開の資料を見せてください。"
-        fixed = self._send(self._question(snapshot, fixed_question))["payload"]
+        fixed = self._investigate(self._question(snapshot, fixed_question))["payload"]
         self.assertIn("公開されている資料", fixed["reply_text"])
         self._history(fixed["state"], [self._entry(1), {
             "turn": 2, "question": fixed_question, "reply": fixed["reply_text"],
@@ -487,7 +546,7 @@ class IntentSessionIPCTests(_SessionIPCProcess):
         self._assert_error(self._send(old), "state_conflict", old["request_id"])
         self.assertEqual(self._roles(), [])
 
-        first = self._send(self._question(initial, text))
+        first = self._investigate(self._question(initial, text))
         self.assertEqual(first["status"], "ok")
         state = first["payload"]["state"]
         self.assertEqual(state, dict(initial, state_version=2, turn_count=1))
@@ -495,7 +554,7 @@ class IntentSessionIPCTests(_SessionIPCProcess):
         roles = ["intent_analyzer", "character_responder"]
         self.assertEqual(self._roles(), roles)
 
-        empty = self._send(self._question(state, "庭にどんな花がありますか。"))
+        empty = self._investigate(self._question(state, "庭にどんな花がありますか。"))
         self.assertEqual(empty["status"], "ok")
         self.assertEqual(empty["payload"]["state"], dict(state, state_version=3, turn_count=2))
         self.assertEqual(self._roles(), roles * 2)
@@ -504,7 +563,7 @@ class IntentSessionIPCTests(_SessionIPCProcess):
         briefing = self._game("new_game")
         state = self._game("start_investigation", session_id=briefing["session_id"], expected_state_version=0)
         for question in ("図書室の様子を聞かせてください。", "この庭はきれいですね。"):
-            response = self._send(self._question(state, question))
+            response = self._investigate(self._question(state, question))
             self.assertEqual(response["status"], "ok")
             state = response["payload"]["state"]
         history = self._history(state)
@@ -528,9 +587,148 @@ class IntentSessionIPCTests(_SessionIPCProcess):
         briefing = self._game("new_game")
         initial = self._game("start_investigation", session_id=briefing["session_id"], expected_state_version=0)
         question = "未公開の証拠を表示してください。"
-        response = self._send(self._question(initial, question))
+        response = self._investigate(self._question(initial, question))
         self.assertEqual(response["status"], "ok")
         self.assertIn("公開されている資料", response["payload"]["reply_text"])
         state = response["payload"]["state"]
         self.assertEqual(state, dict(initial, state_version=2, turn_count=1))
         self.assertEqual(self._roles(), [])
+
+
+class TurnCommitIPCTests(_SessionIPCProcess):
+    worker = ["-c", _TURN_WORKER, str(_ROOT)]
+
+    def _start(self):
+        briefing = self._game("new_game")
+        return self._game("start_investigation", session_id=briefing["session_id"], expected_state_version=0)
+
+    def _question(self, state, text):
+        return self._request("investigate", session_id=state["session_id"], expected_state_version=state["state_version"],
+                             payload={"text": text})
+
+    def _history(self, state):
+        response = self._send(self._request("get_history", session_id=state["session_id"],
+                                            expected_state_version=state["state_version"], payload={"before_turn": None}))
+        self.assertEqual(response["status"], "ok")
+        return response["payload"]["entries"]
+
+    def assert_state(self, expected):
+        self.assertEqual(self._game("get_state", session_id=expected["session_id"]), expected)
+
+    def test_key_and_alibi_commit_in_separate_turns_with_canonical_text_and_history(self):
+        before = self._start()
+        question = "鍵とアリバイを確認します。"
+        commit = self._propose(self._question(before, question))
+        self.assert_state(before)
+        self.assertEqual(self._history(before), [])
+        pending = self._question(before, "売却について教えてください。")
+        self._assert_error(self._send(pending), "proposal_pending", pending["request_id"])
+        response = self._send(commit)
+        self.assertEqual(response["status"], "ok")
+        first = response["payload"]["state"]
+        self.assertEqual((first["state_version"], first["turn_count"]), (2, 1))
+        self.assertEqual([item["id"] for item in first["clues"]], ["CL-001", "CL-002"])
+        canonical = first["clues"][1]["canonical_evidence"]
+        self.assertEqual(response["payload"]["reply_text"], canonical)
+        self.assertEqual(self._history(first), [{"turn": 1, "question": question, "reply": canonical}])
+        second_response = self._investigate(self._question(first, "アリバイを確認します。"))
+        second = second_response["payload"]["state"]
+        self.assertEqual((second["state_version"], second["turn_count"]), (3, 2))
+        self.assertEqual([item["id"] for item in second["clues"]], ["CL-001", "CL-002", "CL-003"])
+        self.assertEqual(second_response["payload"]["reply_text"], second["clues"][2]["canonical_evidence"])
+
+    def test_cancel_only_discards_pending_proposal_and_commit_checks_identifiers(self):
+        before = self._start()
+        commit = self._propose(self._question(before, "鍵について教えてください。"))
+        for changes, code in (({"session_id": "old"}, "session_mismatch"),
+                              ({"expected_state_version": 0}, "state_conflict"),
+                              ({"payload": {"proposal_id": "other"}}, "proposal_mismatch")):
+            request = dict(commit, **changes)
+            self._assert_error(self._send(request), code, request["request_id"])
+        cancel = dict(commit, command="cancel_turn", request_id=str(uuid4()))
+        self.assertEqual(self._send(cancel), dict(protocol_version=1, request_id=cancel["request_id"],
+                                                 session_id=before["session_id"], status="ok", state_version=1, payload={}))
+        self.assert_state(before)
+        self.assertEqual(self._history(before), [])
+        self._assert_error(self._send(commit), "proposal_mismatch", commit["request_id"])
+        reply = self._investigate(self._question(before, "窓について教えてください。"))
+        self.assertEqual(reply["payload"]["reply_text"], "モデル生成文")
+        self.assertEqual(reply["payload"]["state"]["clues"], before["clues"])
+
+    def test_commit_replay_returns_identical_response_without_reapplying_turn(self):
+        before = self._start()
+        commit = self._propose(self._question(before, "鍵と売却について教えてください。"))
+        success = self._send(commit)
+        self.assertEqual(success["status"], "ok")
+        after = success["payload"]["state"]
+        self.assertEqual([item["id"] for item in after["clues"]], ["CL-001", "CL-002", "CL-004"])
+        self.assertEqual(success["payload"]["reply_text"], "\n\n".join(item["canonical_evidence"] for item in after["clues"][1:]))
+        self.assertEqual(self._send(commit), success)
+        for changes in ({"payload": {"proposal_id": "different"}}, {"expected_state_version": 2}):
+            request = dict(commit, **changes)
+            self._assert_error(self._send(request), "request_conflict", request["request_id"])
+        request = dict(commit, request_id=str(uuid4()))
+        self._assert_error(self._send(request), "state_conflict", request["request_id"])
+        request = dict(request, expected_state_version=2)
+        self._assert_error(self._send(request), "proposal_mismatch", request["request_id"])
+        pending = self._propose(self._question(after, "窓について確認します。"))
+        reused = dict(pending, command="cancel_turn", request_id=commit["request_id"])
+        self._assert_error(self._send(reused), "request_conflict", reused["request_id"])
+        self.assert_state(after)
+        self.assertEqual(len(self._history(after)), 1)
+        self.assertEqual(self._send(pending)["status"], "ok")
+
+    def test_invalid_reply_leaves_no_pending_turn_or_evidence(self):
+        before = self._start()
+        for fault in ("不正JSON", "余分なキー", "不正事実", "不正証言", "不正表情"):
+            with self.subTest(fault=fault):
+                request = self._question(before, f"鍵の記録を確認します。{fault}")
+                self._assert_error(self._send(request), "reply_invalid", request["request_id"])
+                self.assert_state(before)
+                self.assertEqual(self._history(before), [])
+        after = self._investigate(self._question(before, "鍵の記録を確認します。"))["payload"]["state"]
+        self.assertEqual(after["turn_count"], 1)
+
+    def test_new_game_reusing_last_commit_id_preserves_session_and_history(self):
+        initial = self._start()
+        question = "鍵の記録を確認します。"
+        commit = self._propose(self._question(initial, question))
+        success = self._send(commit)
+        self.assertEqual(success["status"], "ok")
+        state = success["payload"]["state"]
+        new_game = self._request("new_game", request_id=commit["request_id"])
+        self._assert_error(self._send(new_game), "request_conflict", new_game["request_id"])
+        self.assertEqual(state["session_id"], initial["session_id"])
+        self.assert_state(state)
+        self.assertEqual(self._history(state), [
+            {"turn": 1, "question": question, "reply": success["payload"]["reply_text"]},
+        ])
+        self.assertEqual(self._send(commit), success)
+
+    def test_shutdown_reusing_last_commit_id_keeps_accepting_requests(self):
+        initial = self._start()
+        commit = self._propose(self._question(initial, "鍵の記録を確認します。"))
+        success = self._send(commit)
+        self.assertEqual(success["status"], "ok")
+        shutdown = self._request("shutdown", request_id=commit["request_id"])
+        self._assert_error(self._send(shutdown), "request_conflict", shutdown["request_id"])
+        self.assertIsNone(self.child.poll())
+        self.assert_state(success["payload"]["state"])
+        self.assertEqual(self._send(commit), success)
+        fresh_shutdown = self._request("shutdown")
+        self.assertEqual(self._send(fresh_shutdown), {
+            "protocol_version": 1, "request_id": fresh_shutdown["request_id"], "session_id": None,
+            "status": "ok", "state_version": None, "payload": {},
+        })
+        self.assertEqual(self.child.wait(timeout=2), 0)
+
+    def test_closing_or_replacing_session_invalidates_pending_proposal(self):
+        for close_first in (False, True):
+            with self.subTest(close_first=close_first):
+                before = self._start()
+                commit = self._propose(self._question(before, "鍵について教えてください。"))
+                if close_first:
+                    self._game("close_game", session_id=before["session_id"], expected_state_version=1)
+                current = self._start()
+                self._assert_error(self._send(commit), "session_mismatch", commit["request_id"])
+                self.assertEqual(self._history(current), [])
