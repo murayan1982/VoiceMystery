@@ -1,11 +1,15 @@
 using System;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 
 namespace VoiceMystery
 {
@@ -99,10 +103,134 @@ namespace VoiceMystery
         private void ShowInvestigation()
         {
             ResetPage(session.Title, "InvestigationHeading");
-            AddText(session.Location, "ScenarioLocation");
-            var evidence = Label("公開済みの証拠", 22, AccentBrush);
-            evidence.Margin = new Thickness(0, 20, 0, 0);
-            InsertContent(evidence);
+            InsertContent(InvestigationColumns(ScenePanel(), EvidencePanel()));
+            InsertContent(DraftPanel());
+            AddReturnAction();
+        }
+
+        private Grid InvestigationColumns(FrameworkElement scene, FrameworkElement evidence)
+        {
+            var grid = new Grid { Margin = new Thickness(0, 18, 0, 0) };
+            grid.ColumnDefinitions.Add(new ColumnDefinition());
+            grid.ColumnDefinitions.Add(new ColumnDefinition());
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            grid.Children.Add(scene);
+            grid.Children.Add(evidence);
+
+            bool? stacked = null;
+            Action arrange = () =>
+            {
+                bool narrow = scroll.ActualWidth < 740;
+                if (stacked == narrow)
+                    return;
+                stacked = narrow;
+                grid.ColumnDefinitions[1].Width = narrow ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
+                Grid.SetColumn(evidence, narrow ? 0 : 1);
+                Grid.SetRow(evidence, narrow ? 1 : 0);
+                evidence.Margin = narrow ? new Thickness(0, 20, 0, 0) : new Thickness(22, 0, 0, 0);
+            };
+            grid.SizeChanged += (sender, args) => arrange();
+            arrange();
+            return grid;
+        }
+
+        private StackPanel ScenePanel()
+        {
+            var panel = new StackPanel();
+            var location = Label(session.Location, 22, AccentBrush);
+            AutomationProperties.SetAutomationId(location, "ScenarioLocation");
+            panel.Children.Add(location);
+
+            var stage = new Grid
+            {
+                Height = 244, Margin = new Thickness(0, 10, 0, 10),
+                Background = PanelBrush, ClipToBounds = true
+            };
+            string background = session.BackgroundAssetId == "bg_manor_study"
+                ? Path.Combine("assets", "backgrounds", "manor_study.png") : null;
+            string portrait = session.Character.PortraitAssetId == "portrait_elena_normal"
+                ? Path.Combine("assets", "characters", "elena", "normal.png") : null;
+            stage.Children.Add(BackgroundVisual(background, session.Location));
+            stage.Children.Add(PortraitVisual(portrait, session.Character.Name));
+            panel.Children.Add(stage);
+
+            var name = Label(session.Character.Name, 22, TextBrush);
+            AutomationProperties.SetAutomationId(name, "CharacterName");
+            panel.Children.Add(name);
+            var role = Label(session.Character.Role, 17, AccentBrush);
+            AutomationProperties.SetAutomationId(role, "CharacterRole");
+            panel.Children.Add(role);
+            return panel;
+        }
+
+        private static FrameworkElement BackgroundVisual(string path, string location)
+        {
+            BitmapSource source = LoadPng(path);
+            if (source != null)
+                return AssetImage(source, location, "StageImage", Stretch.UniformToFill);
+
+            var label = Label(location, 17, TextBrush);
+            label.Margin = new Thickness(12);
+            label.VerticalAlignment = VerticalAlignment.Bottom;
+            AutomationProperties.SetAutomationId(label, "StagePlaceholder");
+            return label;
+        }
+
+        private static FrameworkElement PortraitVisual(string path, string name)
+        {
+            BitmapSource source = LoadPng(path);
+            if (source != null)
+            {
+                var image = AssetImage(source, name, "PortraitImage", Stretch.Uniform);
+                image.Margin = new Thickness(12);
+                image.MaxWidth = 200;
+                image.HorizontalAlignment = HorizontalAlignment.Center;
+                return image;
+            }
+
+            var label = Label(name, 20, AccentBrush);
+            AutomationProperties.SetAutomationId(label, "PortraitPlaceholder");
+            return new Border
+            {
+                Background = BackgroundBrush, CornerRadius = new CornerRadius(5),
+                Padding = new Thickness(18), Margin = new Thickness(12), Child = label,
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+            };
+        }
+
+        private static Image AssetImage(BitmapSource source, string name, string automationId, Stretch stretch)
+        {
+            var image = new Image { Source = source, Stretch = stretch };
+            AutomationProperties.SetName(image, name);
+            AutomationProperties.SetAutomationId(image, automationId);
+            return image;
+        }
+
+        private static BitmapSource LoadPng(string relativePath)
+        {
+            if (relativePath == null)
+                return null;
+            try
+            {
+                using (Stream stream = File.OpenRead(Path.Combine(SessionClient.RepositoryRoot, relativePath)))
+                {
+                    var decoder = new PngBitmapDecoder(stream, BitmapCreateOptions.PreservePixelFormat,
+                        BitmapCacheOption.OnLoad);
+                    return decoder.Frames.Count > 0 ? decoder.Frames[0] : null;
+                }
+            }
+            catch (IOException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
+            catch (FileFormatException) { return null; }
+            catch (NotSupportedException) { return null; }
+            catch (COMException) { return null; }
+        }
+
+        private StackPanel EvidencePanel()
+        {
+            var panel = new StackPanel();
+            panel.Children.Add(Label("公開済みの証拠", 22, AccentBrush));
             foreach (PublicClue clue in session.Clues)
             {
                 var stack = new StackPanel();
@@ -113,13 +241,45 @@ namespace VoiceMystery
                 AutomationProperties.SetAutomationId(body, "ClueEvidence");
                 body.Margin = new Thickness(0, 8, 0, 0);
                 stack.Children.Add(body);
-                InsertContent(new Border
+                panel.Children.Add(new Border
                 {
                     Background = PanelBrush, CornerRadius = new CornerRadius(5),
                     Padding = new Thickness(18), Margin = new Thickness(0, 10, 0, 0), Child = stack
                 });
             }
-            AddReturnAction();
+            return panel;
+        }
+
+        private static StackPanel DraftPanel()
+        {
+            var panel = new StackPanel { Margin = new Thickness(0, 22, 0, 0) };
+            var heading = Label("質問の下書き", 20, AccentBrush);
+            panel.Children.Add(heading);
+            var input = new TextBox
+            {
+                AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, FontSize = 18,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MinHeight = 90, MaxHeight = 150,
+                Background = PanelBrush, Foreground = TextBrush, CaretBrush = TextBrush,
+                BorderBrush = AccentBrush, Padding = new Thickness(10), Margin = new Thickness(0, 8, 0, 8)
+            };
+            InputMethod.SetIsInputMethodEnabled(input, true);
+            AutomationProperties.SetAutomationId(input, "QuestionDraft");
+            AutomationProperties.SetLabeledBy(input, heading);
+            panel.Children.Add(input);
+
+            var controls = new WrapPanel();
+            var send = new Button
+            {
+                Content = "送信", IsEnabled = false, FontSize = 17,
+                MinHeight = 40, Padding = new Thickness(18, 4, 18, 4), Margin = new Thickness(0, 0, 12, 0)
+            };
+            AutomationProperties.SetAutomationId(send, "SendQuestion");
+            controls.Children.Add(send);
+            var notice = Label("送信は未接続です。", 16, TextBrush);
+            notice.VerticalAlignment = VerticalAlignment.Center;
+            controls.Children.Add(notice);
+            panel.Children.Add(controls);
+            return panel;
         }
 
         private void AddReturnAction()

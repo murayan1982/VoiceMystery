@@ -24,6 +24,22 @@ namespace VoiceMystery
         }
     }
 
+    internal sealed class PublicCharacter
+    {
+        internal readonly string Id;
+        internal readonly string Name;
+        internal readonly string Role;
+        internal readonly string PortraitAssetId;
+
+        internal PublicCharacter(string id, string name, string role, string portraitAssetId)
+        {
+            Id = id;
+            Name = name;
+            Role = role;
+            PortraitAssetId = portraitAssetId;
+        }
+    }
+
     internal sealed class PublicSession
     {
         internal readonly string Id;
@@ -32,10 +48,12 @@ namespace VoiceMystery
         internal readonly string Title;
         internal readonly string Overview;
         internal readonly string Location;
+        internal readonly string BackgroundAssetId;
+        internal readonly PublicCharacter Character;
         internal readonly IList<PublicClue> Clues;
 
         internal PublicSession(string id, int version, string phase, string title, string overview,
-            string location, IList<PublicClue> clues)
+            string location, string backgroundAssetId, PublicCharacter character, IList<PublicClue> clues)
         {
             Id = id;
             Version = version;
@@ -43,6 +61,8 @@ namespace VoiceMystery
             Title = title;
             Overview = overview;
             Location = location;
+            BackgroundAssetId = backgroundAssetId;
+            Character = character;
             Clues = clues;
         }
     }
@@ -73,7 +93,8 @@ namespace VoiceMystery
             "session_mismatch", "state_conflict", "invalid_phase", "internal_error"
         };
 
-        private readonly string root = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", ".."));
+        internal static readonly string RepositoryRoot = Path.GetFullPath(
+            Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", ".."));
         private Process process;
         private Task stopping;
         private string lastSessionId;
@@ -161,12 +182,12 @@ namespace VoiceMystery
 
         private void StartProcess()
         {
-            string python = Path.Combine(root, ".venv", "Scripts", "python.exe");
-            string bridge = Path.Combine(root, "bridge", "session_ipc.py");
+            string python = Path.Combine(RepositoryRoot, ".venv", "Scripts", "python.exe");
+            string bridge = Path.Combine(RepositoryRoot, "bridge", "session_ipc.py");
             Require(File.Exists(python) && File.Exists(bridge));
             var start = new ProcessStartInfo(python, "-I -B -u \"" + bridge + "\"")
             {
-                WorkingDirectory = root,
+                WorkingDirectory = RepositoryRoot,
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 RedirectStandardInput = true,
@@ -249,10 +270,10 @@ namespace VoiceMystery
             var state = Object(payload, "session_id", "scenario_id", "phase", "state_version", "turn_count",
                 "title", "public_overview", "location", "background_asset_id", "character", "clues");
             var character = Object(state["character"], "id", "name", "role", "portrait_asset_id");
-            foreach (XElement field in character.Values)
-                Text(field);
+            var publicCharacter = new PublicCharacter(Text(character["id"]), Text(character["name"]),
+                Text(character["role"]), Text(character["portrait_asset_id"]));
             Text(state["scenario_id"]);
-            Text(state["background_asset_id"]);
+            string backgroundAssetId = Text(state["background_asset_id"]);
             Require(Number(state["turn_count"]) >= 0);
 
             string id = Text(state["session_id"]);
@@ -284,7 +305,7 @@ namespace VoiceMystery
             }
             Require(phase == "INVESTIGATING" || clues.Count == 0);
             return new PublicSession(id, version, phase, Text(state["title"]), Text(state["public_overview"]),
-                Text(state["location"]), clues.AsReadOnly());
+                Text(state["location"]), backgroundAssetId, publicCharacter, clues.AsReadOnly());
         }
 
         private static Dictionary<string, XElement> Object(XElement element, params string[] keys)
