@@ -31,3 +31,20 @@ C#は検証済み候補の表示を準備し、commit_turnを送る。Pythonがp
 エラー: invalid_request, invalid_phase, session_mismatch, state_conflict, ai_unavailable, invalid_ai_output, disclosure_violation, cancelled, timeout, framework_missing, framework_version, configuration_missing。キー/真相/内部指示を通常ログに含めない。
 
 設定優先: 起動元環境 > root .env > FW .env。VOICEMYSTERY_PROVIDER/MODEL/PYTHON、OPENAI_API_KEY等、FRAMEWORK_VOICE_OUTPUT_REAL_TTS=0、FRAMEWORK_VOICE_OUTPUT_ALLOW_PROVIDER_EXECUTION=0、FRAMEWORK_VOICE_OUTPUT_PROVIDER=elevenlabs、ELEVENLABS_API_KEY（空の例）。実設定/VOICE_MASTER等はPhase 2/5。実APIは明示承認、Fakeはネットなし。通常会話2LLM、追加意味検証0〜1、音声でSTT/TTS各1、合計4〜5回。生成初回+最大3再生成。実測未実施。
+
+## 設定読み込みの詳細（VM-2f）
+
+- `bridge.config.load_config()` は設定を明示的に読み込み、変更不可の `Configuration` を返す。優先順位は起動元環境、Voice Mysteryルートの `.env`、FWルートの `.env`、安全な既定値の順。両ルートは絶対パスで指定でき、設定ファイルの探索はカレントディレクトリに依存しない。
+- 上位設定に存在する空文字は下位設定から補完しない。空のOpenAIモデルとPythonパスはそれぞれ組み込みの既定値を使う。Pythonの既定パスはアプリルートの `.venv/Scripts/python.exe`。明示した相対Pythonパスはアプリルートを基準に解決する。設定ファイルの欠落は許容する。値のない行や構文不正は安全な設定エラーとし、dotenvの変数展開は無効にする。
+- LLMプロバイダーは `openai`、`gemini`、`xai`。省略時は `openai`、モデル省略時の既定値はOpenAIに限り `gpt-4o-mini`。GeminiとxAIにはモデルを明示する。将来FWの公開factoryへ渡す名前は `openai`、`gemini`、`grok`。FW内部ではGeminiとGrokをそれぞれ `google` と `xai` に正規化する。
+- `VOICEMYSTERY_ALLOW_REAL_API` はアプリの実行許可で、既定は `0`。フラグは `0` と `1` を受理する。実TTSの設定上の許可には、アプリの許可に加えて `FRAMEWORK_VOICE_OUTPUT_REAL_TTS` と `FRAMEWORK_VOICE_OUTPUT_ALLOW_PROVIDER_EXECUTION` が両方とも `1` であることが必要。認証情報の有無だけでは実APIは許可されない。
+- 許可リスト内の設定項目のみ解決する。公開診断は設定の有無・取得元・実行許可だけを返し、APIキーや `VOICE_MASTER` の内容は公開しない。秘密設定の参照は信頼できる呼び出し元が個別に行う。設定の読込時にプロセス環境の変更やSDKクライアントの生成は行わない。
+- VM-2fの実行許可は設定上の判定までとする。FWへの設定適用は後続タスクで扱う。STT固有の実行設定はPhase 5で確定する。モデルの利用可否と実API通信は未検証。
+
+## 共通プロバイダー契約とテスト用Fake（VM-2g）
+
+- `bridge/provider_contract.py` はLLMの `generate`、STTの `transcribe`、TTSの `synthesize` を型付きで定義する。要求と結果を `request_id` で対応付け、結果は `success`、`provider_error`、`timeout`、`cancelled` を区別する。エラーに入力全文、内部プロンプト、認証情報を自動付加しない。
+- LLMは `intent_analyzer`、`character_responder`、`deduction_analyzer`、`scenario_generator`、`scenario_reviewer` の5役割を区別する。成功結果の生テキストには空文字と不正JSONも含められる。JSONの解釈・検証、情報開示と状態確定はゲーム側が担当する。
+- テストのFakeは登録済み応答を順番に返し、LLMは役割ごとにキューを分ける。未登録・使い切りはテスト用エラーとする。保留・解放・キャンセルは明示的な同期操作で制御し、待機上限と終了処理を持つ。登録した `timeout` はプロバイダー結果の模擬であり、待機上限超過はテスト用エラーとする。キャンセル後の遅延応答は元の要求IDで再現でき、ゲーム側の破棄処理は別途実装・検証する。
+- STTは不透明な音声入力参照から登録済みの文字列を返す。Fake TTSの成功値はテスト専用の `FakeAudioRef` とし、実配信用の `AudioArtifactRef` と型を分ける。FakeはファイルI/O、録音、音声生成、再生、外部通信を行わない。
+- Fakeはテスト専用で、実API許可が無効な状態でも利用できる。FWのimportや実SDKクライアント生成は行わない。アプリの `xai` をFW公開名 `grok` として渡す処理は実FW接続境界の責務とし、実FWアダプターは後続タスクで扱う。配布用オフラインデモは別機能とする。
