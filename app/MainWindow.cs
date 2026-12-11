@@ -22,6 +22,7 @@ namespace VoiceMystery
         private static readonly Brush StatusBrush = new SolidColorBrush(Color.FromRgb(255, 213, 149));
 
         private readonly SessionClient client = new SessionClient();
+        private readonly Grid pageHost = new Grid();
         private readonly StackPanel content = new StackPanel { MaxWidth = 840 };
         private readonly WrapPanel actions = new WrapPanel { Margin = new Thickness(0, 22, 0, 0) };
         private readonly ScrollViewer scroll;
@@ -30,6 +31,7 @@ namespace VoiceMystery
         private TextBox questionDraft;
         private Button sendQuestion;
         private TextBlock draftNotice;
+        private HistoryView historyView;
         private Task activeOperation;
         private bool closing;
         private bool readyToClose;
@@ -62,7 +64,8 @@ namespace VoiceMystery
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
             };
-            layout.Children.Add(scroll);
+            pageHost.Children.Add(scroll);
+            layout.Children.Add(pageHost);
             Content = layout;
             Closing += OnClosing;
             ShowTitle();
@@ -113,7 +116,71 @@ namespace VoiceMystery
             AutomationProperties.SetAutomationId(latestReply, "LatestReply");
             InsertContent(latestReply);
             InsertContent(DraftPanel(latestReply));
+            AddAction("会話履歴", "OpenHistory", OpenHistory, false);
             AddReturnAction();
+        }
+
+        protected override void OnPreviewKeyDown(KeyEventArgs args)
+        {
+            if (args.Key == Key.L && Keyboard.Modifiers == ModifierKeys.Control && questionDraft != null)
+            {
+                args.Handled = true;
+                OpenHistory();
+            }
+            base.OnPreviewKeyDown(args);
+        }
+
+        private void OpenHistory()
+        {
+            if (questionDraft == null || historyView != null)
+                return;
+            BeginOperation("会話履歴を取得しています…", async () =>
+            {
+                HistoryPage page = await client.GetHistoryAsync(session, null);
+                if (closing)
+                    return;
+                historyView = new HistoryView(page, LoadEarlierHistory, CloseHistory);
+                historyView.SetBusy(true);
+                scroll.Visibility = Visibility.Hidden;
+                pageHost.Children.Add(historyView);
+                historyView.ShowLatest();
+                SetStatus("");
+            });
+        }
+
+        private void LoadEarlierHistory()
+        {
+            HistoryView view = historyView;
+            if (view == null || !view.BeforeTurn.HasValue)
+                return;
+            BeginOperation("以前の会話を取得しています…", async () =>
+            {
+                HistoryPage page = await client.GetHistoryAsync(session, view.BeforeTurn);
+                if (!closing)
+                {
+                    view.AddEarlier(page);
+                    SetStatus("");
+                }
+            });
+        }
+
+        private void CloseHistory()
+        {
+            if (activeOperation != null || closing)
+                return;
+            RemoveHistory();
+            SetStatus("");
+            UpdateDraftControls();
+            questionDraft.Focus();
+        }
+
+        private void RemoveHistory()
+        {
+            if (historyView == null)
+                return;
+            pageHost.Children.Remove(historyView);
+            historyView = null;
+            scroll.Visibility = Visibility.Visible;
         }
 
         private Grid InvestigationColumns(FrameworkElement scene, FrameworkElement evidence)
@@ -315,7 +382,7 @@ namespace VoiceMystery
         {
             if (questionDraft == null || sendQuestion == null)
                 return;
-            bool idle = activeOperation == null && !closing;
+            bool idle = activeOperation == null && !closing && historyView == null;
             bool withinLimit = SessionClient.TextWithinLimit(questionDraft.Text, 1000);
             questionDraft.IsReadOnly = !idle;
             sendQuestion.IsEnabled = idle && withinLimit && !String.IsNullOrWhiteSpace(questionDraft.Text);
@@ -335,6 +402,7 @@ namespace VoiceMystery
 
         private void ResetPage(string title, string automationId)
         {
+            RemoveHistory();
             questionDraft = null;
             sendQuestion = null;
             draftNotice = null;
@@ -369,6 +437,11 @@ namespace VoiceMystery
 
         private void AddAction(string label, string automationId, Action action, bool primary)
         {
+            actions.Children.Add(CreateAction(label, automationId, action, primary));
+        }
+
+        private static Button CreateAction(string label, string automationId, Action action, bool primary)
+        {
             var button = new Button
             {
                 Content = label, FontSize = 18, MinHeight = 44, Padding = new Thickness(20, 8, 20, 8),
@@ -377,7 +450,7 @@ namespace VoiceMystery
             };
             AutomationProperties.SetAutomationId(button, automationId);
             button.Click += (sender, args) => action();
-            actions.Children.Add(button);
+            return button;
         }
 
         private void SetStatus(string text)
@@ -394,6 +467,8 @@ namespace VoiceMystery
             SetStatus(message);
             activeOperation = PerformOperationAsync(operation);
             UpdateDraftControls();
+            if (historyView != null)
+                historyView.SetBusy(true);
             try { await activeOperation; }
             finally
             {
@@ -401,6 +476,8 @@ namespace VoiceMystery
                 if (!closing)
                     actions.IsEnabled = true;
                 UpdateDraftControls();
+                if (historyView != null)
+                    historyView.SetBusy(closing);
             }
         }
 
@@ -441,6 +518,8 @@ namespace VoiceMystery
             closing = true;
             actions.IsEnabled = false;
             UpdateDraftControls();
+            if (historyView != null)
+                historyView.SetBusy(true);
             SetStatus("終了しています…");
             Stopwatch timer = Stopwatch.StartNew();
             await Task.Yield();
@@ -460,6 +539,99 @@ namespace VoiceMystery
             {
                 readyToClose = true;
                 Close();
+            }
+        }
+
+        private sealed class HistoryView : DockPanel
+        {
+            private readonly StackPanel entries = new StackPanel { MaxWidth = 840 };
+            private readonly ScrollViewer historyScroll;
+            private readonly Button earlier;
+            private readonly Button close;
+            internal int? BeforeTurn { get; private set; }
+
+            internal HistoryView(HistoryPage page, Action loadEarlier, Action closeHistory)
+            {
+                Margin = new Thickness(28, 22, 28, 16);
+                var header = new StackPanel { MaxWidth = 840 };
+                var heading = Label("会話履歴", 34, AccentBrush);
+                AutomationProperties.SetAutomationId(heading, "HistoryHeading");
+                header.Children.Add(heading);
+
+                var buttons = new WrapPanel { Margin = new Thickness(0, 12, 0, 0) };
+                earlier = CreateAction("以前の会話を表示", "EarlierHistory", loadEarlier, false);
+                close = CreateAction("閉じる", "CloseHistory", closeHistory, true);
+                buttons.Children.Add(earlier);
+                buttons.Children.Add(close);
+                header.Children.Add(buttons);
+                SetDock(header, Dock.Top);
+                Children.Add(header);
+
+                historyScroll = new ScrollViewer
+                {
+                    Content = entries, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                    HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+                };
+                AutomationProperties.SetAutomationId(historyScroll, "HistoryScroll");
+                Children.Add(historyScroll);
+                InsertPage(page);
+                if (page.Entries.Count == 0)
+                {
+                    var empty = Label("会話履歴はありません", 18, TextBrush);
+                    AutomationProperties.SetAutomationId(empty, "HistoryEmpty");
+                    entries.Children.Add(empty);
+                }
+            }
+
+            internal void ShowLatest()
+            {
+                historyScroll.ScrollToEnd();
+            }
+
+            internal void SetBusy(bool busy)
+            {
+                earlier.IsEnabled = !busy;
+                close.IsEnabled = !busy;
+                if (!busy && !IsKeyboardFocusWithin)
+                    close.Focus();
+            }
+
+            internal void AddEarlier(HistoryPage page)
+            {
+                InsertPage(page);
+                historyScroll.ScrollToTop();
+            }
+
+            private void InsertPage(HistoryPage page)
+            {
+                // The client has verified the exact contiguous range before it reaches the view.
+                for (int index = 0; index < page.Entries.Count; index++)
+                {
+                    HistoryEntry entry = page.Entries[index];
+                    var pair = new StackPanel();
+                    var turn = Label(entry.Turn + " ターン", 16, AccentBrush);
+                    AutomationProperties.SetAutomationId(turn, "HistoryTurn");
+                    pair.Children.Add(turn);
+                    pair.Children.Add(HistoryText("質問", entry.Question, "HistoryQuestion"));
+                    pair.Children.Add(HistoryText("返信", entry.Reply, "HistoryReply"));
+                    entries.Children.Insert(index, new Border
+                    {
+                        Background = PanelBrush, CornerRadius = new CornerRadius(5),
+                        Padding = new Thickness(16), Margin = new Thickness(0, 0, 0, 10), Child = pair
+                    });
+                }
+                BeforeTurn = page.NextBeforeTurn;
+                earlier.Visibility = BeforeTurn.HasValue ? Visibility.Visible : Visibility.Collapsed;
+            }
+
+            private static StackPanel HistoryText(string heading, string value, string automationId)
+            {
+                var block = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
+                block.Children.Add(Label(heading, 16, AccentBrush));
+                var body = Label(value, 18, TextBrush);
+                AutomationProperties.SetAutomationId(body, automationId);
+                block.Children.Add(body);
+                return block;
             }
         }
     }

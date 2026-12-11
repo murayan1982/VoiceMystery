@@ -44,6 +44,7 @@ namespace VoiceMystery
     {
         internal readonly string Id;
         internal readonly int Version;
+        internal readonly int TurnCount;
         internal readonly string Phase;
         internal readonly string Title;
         internal readonly string Overview;
@@ -52,11 +53,12 @@ namespace VoiceMystery
         internal readonly PublicCharacter Character;
         internal readonly IList<PublicClue> Clues;
 
-        internal PublicSession(string id, int version, string phase, string title, string overview,
+        internal PublicSession(string id, int version, int turnCount, string phase, string title, string overview,
             string location, string backgroundAssetId, PublicCharacter character, IList<PublicClue> clues)
         {
             Id = id;
             Version = version;
+            TurnCount = turnCount;
             Phase = phase;
             Title = title;
             Overview = overview;
@@ -64,6 +66,32 @@ namespace VoiceMystery
             BackgroundAssetId = backgroundAssetId;
             Character = character;
             Clues = clues;
+        }
+    }
+
+    internal sealed class HistoryEntry
+    {
+        internal readonly int Turn;
+        internal readonly string Question;
+        internal readonly string Reply;
+
+        internal HistoryEntry(int turn, string question, string reply)
+        {
+            Turn = turn;
+            Question = question;
+            Reply = reply;
+        }
+    }
+
+    internal sealed class HistoryPage
+    {
+        internal readonly IList<HistoryEntry> Entries;
+        internal readonly int? NextBeforeTurn;
+
+        internal HistoryPage(IList<HistoryEntry> entries, int? nextBeforeTurn)
+        {
+            Entries = entries;
+            NextBeforeTurn = nextBeforeTurn;
         }
     }
 
@@ -81,11 +109,13 @@ namespace VoiceMystery
     {
         internal readonly PublicSession State;
         internal readonly string ReplyText;
+        internal readonly HistoryPage History;
 
-        internal SessionResponse(PublicSession state, string replyText)
+        internal SessionResponse(PublicSession state, string replyText, HistoryPage history = null)
         {
             State = state;
             ReplyText = replyText;
+            History = history;
         }
     }
 
@@ -98,6 +128,7 @@ namespace VoiceMystery
     internal sealed class SessionClient
     {
         private const int RequestTimeout = 5000;
+        private const int HistoryPageSize = 20;
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
         private static readonly HashSet<string> ErrorCodes = new HashSet<string>(StringComparer.Ordinal)
         {
@@ -118,10 +149,17 @@ namespace VoiceMystery
 
         internal Task<SessionResponse> InvestigateAsync(PublicSession current, string text)
         {
-            return SendRequestAsync("investigate", current, text);
+            return SendRequestAsync("investigate", current, new Dictionary<string, object> { { "text", text } });
         }
 
-        private async Task<SessionResponse> SendRequestAsync(string command, PublicSession current, string text)
+        internal async Task<HistoryPage> GetHistoryAsync(PublicSession current, int? beforeTurn)
+        {
+            var payload = new Dictionary<string, object> { { "before_turn", beforeTurn } };
+            return (await SendRequestAsync("get_history", current, payload)).History;
+        }
+
+        private async Task<SessionResponse> SendRequestAsync(string command, PublicSession current,
+            Dictionary<string, object> payload)
         {
             try
             {
@@ -133,7 +171,7 @@ namespace VoiceMystery
                 if (process == null && command == "new_game")
                     StartProcess();
                 Require(process != null);
-                SessionResponse response = await ExchangeAsync(process, command, current, RequestTimeout, text);
+                SessionResponse response = await ExchangeAsync(process, command, current, RequestTimeout, payload);
                 if (command == "new_game")
                 {
                     Require(response.State.Id != lastSessionId);
@@ -225,18 +263,15 @@ namespace VoiceMystery
         }
 
         private static async Task<SessionResponse> ExchangeAsync(Process child, string command,
-            PublicSession current, int milliseconds, string text = null)
+            PublicSession current, int milliseconds, Dictionary<string, object> payload = null)
         {
             string requestId = Guid.NewGuid().ToString();
-            var payload = new Dictionary<string, object>();
-            if (command == "investigate")
-                payload.Add("text", text);
             var request = new Dictionary<string, object>
             {
                 { "protocol_version", 1 }, { "request_id", requestId },
                 { "session_id", current == null ? null : current.Id },
                 { "expected_state_version", current == null || command == "get_state" ? (int?)null : current.Version },
-                { "command", command }, { "payload", payload }
+                { "command", command }, { "payload", payload ?? new Dictionary<string, object>() }
             };
             byte[] bytes = Utf8.GetBytes(new JavaScriptSerializer().Serialize(request) + "\n");
             Task<string> read = Task.Run(() =>
@@ -256,7 +291,8 @@ namespace VoiceMystery
                 }
                 timeout.Cancel();
             }
-            return ReadResponse(await read, requestId, command, current);
+            int? beforeTurn = command == "get_history" ? (int?)payload["before_turn"] : null;
+            return ReadResponse(await read, requestId, command, current, beforeTurn);
         }
 
         private static void ObserveFault(Task task)
@@ -264,7 +300,8 @@ namespace VoiceMystery
             task.ContinueWith(failed => GC.KeepAlive(failed.Exception), TaskContinuationOptions.OnlyOnFaulted);
         }
 
-        private static SessionResponse ReadResponse(string line, string requestId, string command, PublicSession current)
+        private static SessionResponse ReadResponse(string line, string requestId, string command,
+            PublicSession current, int? beforeTurn)
         {
             Require(line != null);
             XElement root;
@@ -292,6 +329,12 @@ namespace VoiceMystery
                 Object(payload);
                 return null;
             }
+            if (command == "get_history")
+            {
+                Require(current != null && current.Phase == "INVESTIGATING"
+                    && Text(outer["session_id"]) == current.Id && Number(outer["state_version"]) == current.Version);
+                return new SessionResponse(null, null, ReadHistoryPage(payload, current.TurnCount, beforeTurn));
+            }
 
             string replyText = null;
             if (command == "investigate")
@@ -308,7 +351,8 @@ namespace VoiceMystery
                 Text(character["role"]), Text(character["portrait_asset_id"]));
             Text(state["scenario_id"]);
             string backgroundAssetId = Text(state["background_asset_id"]);
-            Require(Number(state["turn_count"]) >= 0);
+            int turnCount = Number(state["turn_count"]);
+            Require(turnCount >= 0);
 
             string id = Text(state["session_id"]);
             int version = Number(state["state_version"]);
@@ -338,9 +382,32 @@ namespace VoiceMystery
                 clues.Add(new PublicClue(Text(clue["title"]), Text(clue["canonical_evidence"])));
             }
             Require(phase == "INVESTIGATING" || clues.Count == 0);
-            var snapshot = new PublicSession(id, version, phase, Text(state["title"]), Text(state["public_overview"]),
+            var snapshot = new PublicSession(id, version, turnCount, phase, Text(state["title"]), Text(state["public_overview"]),
                 Text(state["location"]), backgroundAssetId, publicCharacter, clues.AsReadOnly());
             return new SessionResponse(snapshot, replyText);
+        }
+
+        private static HistoryPage ReadHistoryPage(XElement payload, int turnCount, int? beforeTurn)
+        {
+            Require(!beforeTurn.HasValue || (beforeTurn.Value >= 1 && beforeTurn.Value <= turnCount));
+            int end = beforeTurn.HasValue ? beforeTurn.Value - 1 : turnCount;
+            int start = Math.Max(0, end - HistoryPageSize);
+            var page = Object(payload, "entries", "next_before_turn");
+            var entries = new List<HistoryEntry>();
+            Require(IsType(page["entries"], "array"));
+            foreach (XElement item in page["entries"].Elements())
+            {
+                var fields = Object(item, "turn", "question", "reply");
+                int turn = Number(fields["turn"]);
+                Require(entries.Count < end - start && turn == start + entries.Count + 1);
+                entries.Add(new HistoryEntry(turn, Text(fields["question"]), Text(fields["reply"])));
+            }
+            Require(entries.Count == end - start);
+
+            XElement cursor = page["next_before_turn"];
+            int? nextBeforeTurn = IsType(cursor, "null") ? (int?)null : Number(cursor);
+            Require(nextBeforeTurn == (start == 0 ? (int?)null : start + 1));
+            return new HistoryPage(entries.AsReadOnly(), nextBeforeTurn);
         }
 
         internal static bool TextWithinLimit(string text, int limit)

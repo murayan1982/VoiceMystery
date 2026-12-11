@@ -33,6 +33,30 @@ provider = FakeLLM({LLMRole.CHARACTER_RESPONDER: [
 ]})
 raise SystemExit(session_ipc.main(TextConversation(provider)))
 """
+_HISTORY_WORKER = """
+import json
+import sys
+sys.path.insert(0, sys.argv[1])
+from bridge import session_ipc
+from bridge.provider_contract import LLMRole, ResultStatus
+from bridge.text_conversation import TextConversation
+from tests.fakes.fake_llm import FakeLLM
+from tests.fakes.scripted_response import ScriptedResponse
+role = LLMRole.CHARACTER_RESPONDER
+normal = FakeLLM({role: [
+    ScriptedResponse(ResultStatus.SUCCESS, json.dumps({'reply_text': f'返信 {number}\\n次の行'}))
+    for number in range(1, 46)
+]})
+failures = FakeLLM({role: [
+    ScriptedResponse(ResultStatus.PROVIDER_ERROR),
+    ScriptedResponse(ResultStatus.SUCCESS, 'a rejected answer'),
+]})
+class Provider:
+    def generate(self, request):
+        question = json.loads(request.prompt)['question']
+        return (failures if question.startswith('検証用失敗') else normal).generate(request)
+raise SystemExit(session_ipc.main(TextConversation(Provider())))
+"""
 
 
 class _SessionIPCProcess(unittest.TestCase):
@@ -280,3 +304,115 @@ class TextSessionIPCTests(_SessionIPCProcess):
         self._assert_error(self._exchange(duplicated.encode())[0], "invalid_request", request["request_id"])
         request = self._question(session, 1, {"text": "😀" * 1000})
         self.assertEqual(self._send(request)["status"], "ok")
+
+
+class HistorySessionIPCTests(_SessionIPCProcess):
+    worker = ["-c", _HISTORY_WORKER, str(_ROOT)]
+
+    def _start(self):
+        briefing = self._game("new_game")
+        return self._game("start_investigation", session_id=briefing["session_id"], expected_state_version=0)
+
+    def _history_request(self, snapshot, before_turn=None):
+        return self._request("get_history", session_id=snapshot["session_id"],
+                             expected_state_version=snapshot["state_version"], payload={"before_turn": before_turn})
+
+    def _history(self, snapshot, entries, next_before_turn=None, *, before_turn=None):
+        request = self._history_request(snapshot, before_turn)
+        self.assertEqual(self._send(request), {
+            "protocol_version": 1, "request_id": request["request_id"], "session_id": snapshot["session_id"],
+            "status": "ok", "state_version": snapshot["state_version"],
+            "payload": {"entries": entries, "next_before_turn": next_before_turn},
+        })
+
+    def _question(self, snapshot, text):
+        return self._request("investigate", session_id=snapshot["session_id"],
+                             expected_state_version=snapshot["state_version"], payload={"text": text})
+
+    @staticmethod
+    def _entry(turn):
+        return {"turn": turn, "question": f"質問 {turn}\n続き", "reply": f"返信 {turn}\n次の行"}
+
+    def _commit_numbered(self, snapshot, turn):
+        entry = self._entry(turn)
+        reply = self._send(self._question(snapshot, entry["question"]))
+        self.assertEqual(reply["status"], "ok")
+        self.assertEqual(reply["payload"]["reply_text"], entry["reply"])
+        return reply["payload"]["state"]
+
+    def test_empty_and_exact_20_entry_pages(self):
+        snapshot = self._start()
+        self._history(snapshot, [])
+        for turn in range(1, 21):
+            snapshot = self._commit_numbered(snapshot, turn)
+        self._history(snapshot, [self._entry(turn) for turn in range(1, 21)])
+        self._history(snapshot, [], before_turn=1)
+
+    def test_21_entries_yield_exclusive_cursor_and_one_earlier_entry(self):
+        snapshot = self._start()
+        for turn in range(1, 22):
+            snapshot = self._commit_numbered(snapshot, turn)
+        self._history(snapshot, [self._entry(turn) for turn in range(2, 22)], 2)
+        self._history(snapshot, [self._entry(1)], before_turn=2)
+
+    def test_multiple_pages_have_no_gaps_or_duplicates(self):
+        snapshot = self._start()
+        for turn in range(1, 44):
+            snapshot = self._commit_numbered(snapshot, turn)
+        self._history(snapshot, [self._entry(turn) for turn in range(24, 44)], 24)
+        self._history(snapshot, [self._entry(turn) for turn in range(4, 24)], 4, before_turn=24)
+        self._history(snapshot, [self._entry(turn) for turn in range(1, 4)], before_turn=4)
+
+    def test_history_is_read_only_and_never_consumes_provider_replies(self):
+        snapshot = self._commit_numbered(self._start(), 1)
+        for _ in range(3):
+            self._history(snapshot, [self._entry(1)])
+            self.assertEqual(self._game("get_state", session_id=snapshot["session_id"]), snapshot)
+        second = self._commit_numbered(snapshot, 2)
+        self.assertEqual(second, dict(snapshot, state_version=3, turn_count=2))
+        self._history(second, [self._entry(1), self._entry(2)])
+
+    def test_only_confirmed_turns_including_fixed_reply_appear(self):
+        snapshot = self._commit_numbered(self._start(), 1)
+        for code in ("conversation_unavailable", "reply_invalid"):
+            request = self._question(snapshot, "検証用失敗 " + code)
+            self._assert_error(self._send(request), code, request["request_id"])
+        fixed_question = "未公開の資料を見せてください。"
+        fixed = self._send(self._question(snapshot, fixed_question))["payload"]
+        self.assertIn("公開されている資料", fixed["reply_text"])
+        self._history(fixed["state"], [self._entry(1), {
+            "turn": 2, "question": fixed_question, "reply": fixed["reply_text"],
+        }])
+        self.assertEqual(fixed["state"], dict(snapshot, state_version=3, turn_count=2))
+
+    def test_history_rejects_bad_cursors_payloads_and_old_versions(self):
+        briefing = self._game("new_game")
+        request = self._history_request(briefing, 0)
+        self._assert_error(self._send(request), "invalid_phase", request["request_id"])
+        snapshot = self._game("start_investigation", session_id=briefing["session_id"], expected_state_version=0)
+        snapshot = self._commit_numbered(snapshot, 1)
+        old = self._history_request(dict(snapshot, state_version=1), True)
+        self._assert_error(self._send(old), "state_conflict", old["request_id"])
+        for cursor in (True, False, 0, -1, 2, 1.0, "1", []):
+            request = self._history_request(snapshot, cursor)
+            self._assert_error(self._send(request), "invalid_request", request["request_id"])
+        for changes in ({"payload": {}}, {"payload": {"before_turn": None, "extra": 0}},
+                        {"expected_state_version": None}):
+            request = dict(self._history_request(snapshot), **changes)
+            self._assert_error(self._send(request), "invalid_request", request["request_id"])
+        request = self._history_request(snapshot)
+        wire = json.dumps(request).replace('"before_turn": null', '"before_turn":null,"before_turn":1')
+        self._assert_error(self._exchange(wire.encode())[0], "invalid_request", request["request_id"])
+        self._history(snapshot, [self._entry(1)])
+        self.assertEqual(self._game("get_state", session_id=snapshot["session_id"]), snapshot)
+
+    def test_close_and_restart_separate_history_and_reject_old_ids(self):
+        old = self._commit_numbered(self._start(), 1)
+        self._game("close_game", session_id=old["session_id"], expected_state_version=old["state_version"])
+        request = self._history_request(old)
+        self._assert_error(self._send(request), "session_mismatch", request["request_id"])
+        current = self._start()
+        self.assertNotEqual(current["session_id"], old["session_id"])
+        request = self._history_request(dict(current, session_id=old["session_id"]))
+        self._assert_error(self._send(request), "session_mismatch", request["request_id"])
+        self._history(current, [])

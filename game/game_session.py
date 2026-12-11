@@ -20,10 +20,12 @@ type _FrozenObject = Mapping[str, Any]
 type _FrozenValue = str | int | bool | _FrozenObject | tuple[_FrozenValue, ...]
 
 _MESSAGES = {
+    "invalid_request": "The history cursor is invalid.",
     "session_mismatch": "The game session is not active.",
     "state_conflict": "The expected game state version does not match.",
     "invalid_phase": "The operation is unavailable in the current game phase.",
 }
+_HISTORY_PAGE_SIZE = 20
 
 
 class GameSessionError(ValueError):
@@ -130,6 +132,27 @@ class GameSessionManager:
     def get_state(self, session_id: str) -> dict[str, JsonValue]:
         """Return a fresh public snapshot of the active session."""
         return _public_state(self._require_session(session_id))
+
+    def get_history(
+        self, session_id: str, expected_state_version: int, before_turn: int | None = None,
+    ) -> dict[str, JsonValue | None]:
+        """Read a page of confirmed turns, with an exclusive cursor for older turns."""
+        session = self._require_transition(session_id, expected_state_version, ("INVESTIGATING",))
+        history = session.conversation_history
+        end = len(history)
+        if before_turn is not None:
+            if type(before_turn) is not int or not 1 <= before_turn <= end:
+                raise GameSessionError("invalid_request")
+            end = before_turn - 1
+
+        start = max(0, end - _HISTORY_PAGE_SIZE)
+        return {
+            "entries": [
+                {"turn": turn, "question": question, "reply": reply}
+                for turn, (question, reply) in enumerate(history[start:end], start + 1)
+            ],
+            "next_before_turn": start + 1 if start else None,
+        }
 
     def investigate(
         self, session_id: str, expected_state_version: int, question: str,

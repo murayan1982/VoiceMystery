@@ -16,7 +16,7 @@ from bridge.text_conversation import FrameworkTextProvider, TextConversation, Te
 _SCENARIO = _ROOT / "scenarios" / "fixed" / "case_001.json"
 _VERSION = 1
 _KEYS = {"protocol_version", "request_id", "session_id", "expected_state_version", "command", "payload"}
-_COMMANDS = {"new_game", "start_investigation", "investigate", "get_state", "close_game", "shutdown"}
+_COMMANDS = {"new_game", "start_investigation", "investigate", "get_state", "get_history", "close_game", "shutdown"}
 
 
 class _JSONObject(dict):
@@ -75,6 +75,9 @@ def _handle(manager, line, conversation):
     if command == "investigate":
         if payload.keys() != {"text"} or not valid_question(payload["text"]):
             return _error(request_id, "invalid_request")
+    elif command == "get_history":
+        if payload.keys() != {"before_turn"}:
+            return _error(request_id, "invalid_request")
     elif payload:
         return _error(request_id, "invalid_request")
     if version != _VERSION:
@@ -91,6 +94,9 @@ def _handle(manager, line, conversation):
     if command == "shutdown":
         return _response(request_id, "ok", {}), True
     try:
+        if command == "get_history":
+            history = manager.get_history(session_id, expected, payload["before_turn"])
+            return _response(request_id, "ok", history, session_id, expected), False
         if command == "investigate":
             state, reply = manager.investigate(session_id, expected, payload["text"], conversation.respond)
             return _response(request_id, "ok", {"state": state, "reply_text": reply},

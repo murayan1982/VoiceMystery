@@ -5,7 +5,7 @@
 VM-0a〜0eおよびVM-1a〜1hはACCEPTED。Phase 0・1・2はCLOSED。VM-2a〜2hはACCEPTED / CLOSED。ゲーム本体の実装はNOT_STARTED。実API・実機プレイ検証は未実施。
 
 ## 運用
-NOT_STARTED / READY / DESIGNED / AUTHORIZED / IMPLEMENTED / implemented-awaiting-review / VERIFIED / ACCEPTED / CLOSED / BLOCKED。依存タスク受入後に着手し、実装・コミット・push・公開は個別承認を得る。独立した小規模タスクはまとめてもよい。P番号は当該Phase完了を表す。Phase 3はREADY / NOT_AUTHORIZED。VM-3h以降は未承認・未着手。
+NOT_STARTED / READY / DESIGNED / AUTHORIZED / IMPLEMENTED / implemented-awaiting-review / VERIFIED / ACCEPTED / CLOSED / BLOCKED。依存タスク受入後に着手し、実装・コミット・push・公開は個別承認を得る。独立した小規模タスクはまとめてもよい。P番号は当該Phase完了を表す。Phase 3はREADY / NOT_AUTHORIZED。Phase 3のクローズとPhase 4の開始状態は個別レビューで扱う。
 
 ## Phase 0: 企画・要件定義（準備）
 
@@ -54,7 +54,7 @@ NOT_STARTED / READY / DESIGNED / AUTHORIZED / IMPLEMENTED / implemented-awaiting
 | VM-3e | タイトル・事件概要UI | 3d | 事件開始操作 | F001, F004 | ACCEPTED |
 | VM-3f | キャラクター・調査UI | 3e | 立ち絵・入力欄表示 | F011 | ACCEPTED |
 | VM-3g | FWテキスト会話 | 3d,3f | 公開情報のみで応答、未実装開示は拒否。延期した実テキストセッション生成・終了を、SDKクライアント生成と実API通信の許可を分けた契約で検証 | F012, F013, F016 | ACCEPTED |
-| VM-3h | 会話バックログ | 3g | 確定会話履歴確認 | F014 | READY / NOT_AUTHORIZED |
+| VM-3h | 会話バックログ | 3g | 確定会話履歴確認 | F014 | ACCEPTED |
 
 VM-3a受入証跡。Windowsで既存77件と新規34件の計111件が合格した。実FW統合7件を含み、スキップは0件。独立レビューでも新規34件が合格した。SCN-01全体とVM-F003の完了判定は後続に残す。
 
@@ -71,6 +71,8 @@ VM-3f受入証跡。WindowsでWPFをビルドし、実ウィンドウでテス�
 VM-3g受入証跡。Fakeを使ったWindowsの実ウィンドウで、質問送信、確定返信の表示、成功時の待機表示解除、拒否時の下書き保持、証拠の追加0件を確認した。Windowsの全171件合格と独立レビューのPython 94件合格は、WPFの待機表示を解除する1行の修正前の結果。修正版はWPFビルド、実ウィンドウ、`git diff --check`で再確認した。
 
 通信遮断下の実FW v6.0.0で、公開factory呼び出し1件、合成資格情報を使ったSDKクライアント生成1件、`close`の成功を確認した。実API通信と実FWの`ask_result`呼び出しは各0件。実API応答生成は`NOT_RUN`。自由文の意味的な漏洩防止の保証は受入範囲外とし、新規証拠の開示と履歴閲覧UIは後続に残す。
+
+VM-3h受入証跡。VM-F014の確定履歴確認とGUI-03の会話履歴表示部分を確認した。実IPCで0・20・21・43件のページ境界、履歴の欠落・重複がないこと、不採用ターンの除外、旧ID・旧版・不正カーソルの拒否を確認した。履歴取得の前後で状態版・ターン数・取得済み証拠が一致し、プロバイダー呼び出しは0件だった。WindowsでWPFをビルドし、実ウィンドウでボタンとCtrl+Lによる履歴表示、古い履歴の追加表示、狭幅でのスクロール、下書きと最新返信の保持、再開始時の履歴初期化を確認した。Windowsで既存171件と追加7件の計178件が合格し、スキップ・未実行は各0件だった。独立レビューでは実APIを無効にしてPython全101件と`compileall`が合格した。
 
 ## Phase 4: ゲーム進行エンジン（v0.1.0）
 
@@ -152,7 +154,7 @@ VM-3g受入証跡。Fakeを使ったWindowsの実ウィンドウで、質問送�
 | VM-8i | 開発完了記録 | 8h | 全タスク受入・記録完了 | — | NOT_STARTED |
 
 ## 集計
-承認済みタスク28/83、実装済み機能要件0/57。累計タスク数は準備21、v0.1.0 39、v0.2.0 51、v1.0.0 83。要件IDはVM-Fの省略表記。主担当は追跡用の暫定割当で、受入時は横断的に検証する。
+承認済みタスク29/83、実装済み機能要件0/57。累計タスク数は準備21、v0.1.0 39、v0.2.0 51、v1.0.0 83。要件IDはVM-Fの省略表記。主担当は追跡用の暫定割当で、受入時は横断的に検証する。
 
 ## 非機能要件の主な検証担当
 N001: 3d/4j/6i/7d、N002: 2c/2f/7i/8d、N003: 1e/1f/4j、N004: 4i/5k/7g、N005: 4i/5g/7f、N006: 2g/4j/7k、N007: 1d/6j/7k、N008: 8b/8c/8g、N009: 5b/5k/7i、N010: 2f/6h/7g、N011: 4j/5l/7k、N012: 4d/4e/6g/7c/7i。
