@@ -24,3 +24,19 @@ ChatWindow.cs CanListenHandsFree/PollHandsFree: 再生中のみヘッドホン�
 
 ## 未検証
 主要ソースの静的調査のみ。全テスト精査、タグのコミットSHA固定、実機ビルド、全再利用候補の動作確認、実APIセッション分離・応答速度は未確認。Phase 2/5で確認。
+
+## VM-2d 静的導入検証（受入済み）
+
+- 配置済みFWのソースバージョンは `6.0.0`。テキスト、音声入力、音声出力の公開factory、セッションの公開メソッド、型付き結果、音声artifactの受け渡し契約を静的に確認した。テキストの `interrupt` は協調的な割り込み境界で、プロバイダー処理の強制中断は保証されない。
+- Python 3.12.0の標準構文解析器で、対象のFWソース100ファイルが合格した。
+- FW固有のライセンスを確認した。アプリの構成要素としての利用・同梱が許可され、FW単体や実質的に類似する形での再配布・再販売には制限がある。Voice Mysteryの自作コードに適用するMIT Licenseとは適用範囲を分ける。
+- GitHub Releasesで正式v6.0.0 ZIPの公開SHA-256を確認した。ローカルの正式ZIPが確認範囲になかったため、配置済みFWと正式配布物の同一性は `NOT_VERIFIED`。配置済みソースの `LATEST_PUBLISHED_RELEASE` と配布方針には、v5.5.0およびv6.0.0の公開前表記が残っている。
+- Voice Mysteryのリリース候補を作成する前に、正式v6.0.0 ZIPのSHA-256と、配置済みFWの対応する配布ファイルの内容を照合する。FWの実行互換性はVM-2hで確認する。
+
+## VM-2e Python開発環境（受入済み）
+
+- Voice Mystery専用のPython 3.12.0仮想環境 `.venv` を構築した。直接依存6件を `requirements.txt` に定義し、推移的依存42件を含む計48件の解決結果を `requirements.lock.txt` に記録した。ロックは今回のWindows x64環境のバージョン記録。
+- `pip check` と、`dotenv`、`openai`、`google.genai`、`xai_sdk`、`elevenlabs`、`aiofiles` の単純importは合格。Python標準ライブラリの `unittest` も合格した。
+- C# / WPFの最小コンパイルおよび実行は合格した。WPF型を参照するため `System.Xaml` の参照が必要だった。一時的な検証ファイルは削除した。
+- 推移的依存の `pydantic==2.14.4` と `websockets==16.1.1` は、FWの `full` 定義の `pydantic==2.12.5` と `websockets==16.0` と異なる。FWとの実行互換性はVM-2hで確認する。
+- 配置済みFWと正式FW ZIPの同一性は `NOT_VERIFIED`。実API、録音、再生は `NOT_RUN`。
