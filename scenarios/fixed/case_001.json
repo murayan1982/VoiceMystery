@@ -1,0 +1,261 @@
+{
+  "schema_version": "1.0",
+  "metadata": {
+    "id": "CASE-001",
+    "title": "消えた青い宝石",
+    "source": "fixed",
+    "genre": "mystery",
+    "difficulty": "standard",
+    "estimated_minutes": 15
+  },
+  "world": {
+    "setting": "屋敷",
+    "location": "書斎",
+    "background_asset_id": "bg_manor_study",
+    "incident_type": "theft",
+    "missing_item": "青い宝石"
+  },
+  "characters": [
+    {
+      "id": "elena",
+      "name": "エレナ",
+      "role": "屋敷の使用人",
+      "interactive": true,
+      "personality": "真面目で警戒心が強い。質問の意図を確かめ、知っていることを慎重に答える。",
+      "portrait_asset_id": "portrait_elena_normal"
+    },
+    {
+      "id": "owner",
+      "name": "主人",
+      "role": "屋敷の主人",
+      "interactive": false,
+      "personality": "屋敷の日程と家財の扱いを取り仕切る。判断を人前で曲げることは少ない。"
+    },
+    {
+      "id": "butler",
+      "name": "執事",
+      "role": "屋敷の執事",
+      "interactive": false,
+      "personality": "日々の記録を欠かさず、見聞きしたことと自分の推測を区別して伝える。"
+    }
+  ],
+  "public_overview": "屋敷の書斎から青い宝石が消えました。消失が分かったとき、書斎の扉は施錠され、窓には侵入の形跡がありませんでした。書斎で使用人のエレナに聞き込みを行い、事前調査で作られた資料をもとに、宝石が持ち出された経緯を推理してください。保管場所の推理では、持ち出した人物が最初に宝石を隠した場所を答えてください。",
+  "truth": {
+    "actor_id": "elena",
+    "method_id": "spare_key",
+    "motive_id": "prevent_illegal_sale",
+    "location_id": "library_old_book",
+    "summary": "同日17:35に主人が売却権限のない青い宝石の売却契約に署名し、18:20の引き渡しを約束した。17:40に宝石が書斎で最後に確認された。エレナは引き渡しを阻止するため、17:50に受け取った清掃用の予備鍵で17:52に書斎に入った。17:55に青い宝石を手に書斎を出て、同じ予備鍵で扉を施錠した。執事はエレナが宝石を持って図書室へ向かうところを目撃した。エレナは直後に図書室の古い中空の本へ宝石を隠した。そこが最初の隠し場所だった。17:58に予備鍵を返却した。18:00に消失が確認され、18:30に事前調査で同じ宝石が回収された。エレナへの聞き込みは回収後に始まる。"
+  },
+  "facts": [
+    {
+      "id": "FT-001",
+      "canonical_text": "書斎の確認記録によると、青い宝石が台座にあることを同日17:40に最後に確認し、18:00に消失を確認した。18:00の確認時に書斎の扉は施錠されていた。"
+    },
+    {
+      "id": "FT-002",
+      "canonical_text": "17:40の最終確認から18:00の消失確認まで、書斎の本鍵を収めた保管箱の封印は破られていなかった。扉の錠に破損はなく、窓は内側から施錠され、侵入の痕跡もなかった。"
+    },
+    {
+      "id": "FT-003",
+      "canonical_text": "清掃用予備鍵の受取・返却簿に、同日17:50にエレナが書斎の予備鍵K-02を受け取り、17:58に同じ鍵を返却したことが記録されている。"
+    },
+    {
+      "id": "FT-004",
+      "canonical_text": "書斎扉の入室記録の立会確認欄に、同日17:52にエレナ本人が清掃用予備鍵K-02を扉の錠に差して解錠し、書斎に入ったことが記録されている。立会者の執事の署名がある。"
+    },
+    {
+      "id": "FT-005",
+      "canonical_text": "青い宝石の売却契約書に、主人が同日17:35に売主として署名し、同日18:20の引き渡しを約束したことが記録されている。"
+    },
+    {
+      "id": "FT-006",
+      "canonical_text": "所有者側の財産台帳では、青い宝石は屋敷財団の所有とされている。管理委託記録で主人に認められている権限は保管と展示だけで、売却には財団の書面承認が必要だった。財団の承認簿にこの売却契約の承認はなかった。"
+    },
+    {
+      "id": "FT-007",
+      "canonical_text": "同日18:30の事前調査で、図書室の棚にある古い中空の本から、六角形の青い石で、銀の台座の縁に三日月形の刻みがある宝石を回収した。外形と刻みは宝石の管理記録および目撃記録の特徴と一致する。聞き込みは回収後に始まった。"
+    }
+  ],
+  "testimonies": [
+    {
+      "id": "TS-001",
+      "speaker_id": "butler",
+      "canonical_text": "同日17:55、エレナが書斎から出て図書室へ向かうのを廊下で見ました。手に持っていた品は六角形の青い石で、銀の台座の縁に三日月形の刻みがありました。すれ違ったときに刻みが見えたので、ほかの装飾品とは区別できました。（執事の署名付き目撃記録）",
+      "truthfulness": "true",
+      "contradicts_fact_ids": []
+    },
+    {
+      "id": "TS-002",
+      "speaker_id": "elena",
+      "canonical_text": "主人が屋敷財団の宝石を渡す約束をした契約書を、書斎へ入る前に見ました。主人に売却の権限がないと知っていたので、18:20の引き渡しを阻止するために宝石を持ち出しました。",
+      "truthfulness": "true",
+      "contradicts_fact_ids": []
+    },
+    {
+      "id": "TS-003",
+      "speaker_id": "elena",
+      "canonical_text": "17:55ごろ宝石を持って書斎を出て、同じ予備鍵で扉を施錠してから、その足で図書室へ行きました。棚の古い中空の本の中に宝石を入れました。持ち出してから最初に隠したのはその本です。",
+      "truthfulness": "true",
+      "contradicts_fact_ids": []
+    }
+  ],
+  "clues": [
+    {
+      "id": "CL-001",
+      "title": "施錠と本鍵の確認記録",
+      "canonical_evidence": "17:40に宝石を最後に確認し、18:00に消失を確認した。18:00には書斎の扉は施錠されていた。その間、本鍵の保管箱の封印は破られていない。扉の錠に破損はなく、窓は内側から施錠され、侵入の痕跡もなかった。",
+      "fact_ids": ["FT-001", "FT-002"],
+      "testimony_ids": [],
+      "required": true
+    },
+    {
+      "id": "CL-002",
+      "title": "清掃用予備鍵の受取・返却簿と入室記録",
+      "canonical_evidence": "受取・返却簿では、エレナが17:50に書斎の清掃用予備鍵K-02を受け取り、17:58に返却している。執事が署名した立会記録には、17:52にエレナがその鍵で書斎の扉を解錠し、入室したとある。",
+      "fact_ids": ["FT-003", "FT-004"],
+      "testimony_ids": [],
+      "required": true
+    },
+    {
+      "id": "CL-003",
+      "title": "執事の署名付き目撃記録",
+      "canonical_evidence": "執事は17:55にエレナが宝石を手に書斎から出て、図書室へ向かうのを見たと記録した。六角形の青い石で、銀の台座の縁に三日月形の刻みがあったという。記録には執事の署名がある。",
+      "fact_ids": [],
+      "testimony_ids": ["TS-001"],
+      "required": true
+    },
+    {
+      "id": "CL-004",
+      "title": "売却契約書・所有者側の記録・エレナの説明",
+      "canonical_evidence": "主人は17:35に売却契約書に署名し、18:20の引き渡しを約束した。宝石の所有者は屋敷財団で、主人の権限は保管と展示に限られ、財団の承認簿に売却の承認はなかった。エレナは、権限がないことを知り、引き渡しを阻止するため宝石を持ち出したと説明した。",
+      "fact_ids": ["FT-005", "FT-006"],
+      "testimony_ids": ["TS-002"],
+      "required": true
+    },
+    {
+      "id": "CL-005",
+      "title": "回収記録と最初の隠し場所の説明",
+      "canonical_evidence": "18:30の事前調査で、図書室の棚の古い中空の本から宝石を回収した。六角形の青い石で、銀の台座の縁に三日月形の刻みがあり、管理記録と執事の目撃記録に一致した。エレナは、書斎を出てその足で図書室へ行き、この本に最初に隠したと説明した。",
+      "fact_ids": ["FT-007"],
+      "testimony_ids": ["TS-003"],
+      "required": true
+    }
+  ],
+  "intents": [
+    {
+      "id": "ask_key",
+      "label": "鍵の管理",
+      "description": "書斎の鍵の保管、受け取り、返却について尋ねる。"
+    },
+    {
+      "id": "ask_study_access",
+      "label": "書斎への出入り",
+      "description": "書斎の扉の開閉や出入りの記録について尋ねる。"
+    },
+    {
+      "id": "ask_alibi",
+      "label": "当時の行動",
+      "description": "事件の時間帯に関係者がどこで何をしたかを尋ねる。"
+    },
+    {
+      "id": "ask_owner",
+      "label": "主人と所有者",
+      "description": "屋敷の主人と宝石の所有者との関係や管理権限について尋ねる。"
+    },
+    {
+      "id": "ask_sale",
+      "label": "取引の予定",
+      "description": "宝石の売買や引き渡しの予定、その経緯について尋ねる。"
+    },
+    {
+      "id": "ask_library",
+      "label": "図書室",
+      "description": "図書室に関する情報や記録があるかを尋ねる。"
+    },
+    {
+      "id": "ask_hidden_location",
+      "label": "持ち出し後の保管場所",
+      "description": "宝石が持ち出された後の保管場所や移動について尋ねる。"
+    }
+  ],
+  "deduction_vocabulary": {
+    "actor": [
+      {"id": "elena", "label": "エレナ", "aliases": ["使用人のエレナ"]},
+      {"id": "owner", "label": "主人", "aliases": ["屋敷の主人"]},
+      {"id": "butler", "label": "執事", "aliases": ["屋敷の執事"]}
+    ],
+    "method": [
+      {"id": "spare_key", "label": "清掃用の予備鍵", "aliases": ["清掃用予備鍵"]},
+      {"id": "main_key", "label": "本鍵", "aliases": ["書斎の本鍵"]},
+      {"id": "window_entry", "label": "窓からの侵入", "aliases": ["窓を通って入る"]}
+    ],
+    "motive": [
+      {"id": "prevent_illegal_sale", "label": "売却の阻止", "aliases": ["売却を止める", "引き渡しを止める"]},
+      {"id": "personal_resale", "label": "個人的な換金", "aliases": ["私的な換金"]},
+      {"id": "temporary_safekeeping", "label": "安全な場所への一時移動", "aliases": ["一時的に安全な場所へ移す"]}
+    ],
+    "location": [
+      {"id": "library_old_book", "label": "図書室の古い本", "aliases": ["図書室の古い本の中"]},
+      {"id": "study_drawer", "label": "書斎の引き出し", "aliases": ["書斎の机の引き出し"]},
+      {"id": "study_storage_box", "label": "書斎の保管箱", "aliases": ["書斎の箱"]}
+    ]
+  },
+  "disclosure_rules": [
+    {
+      "id": "rule_initial_lock_record",
+      "target_clue_id": "CL-001",
+      "conditions": {"type": "initial"}
+    },
+    {
+      "id": "rule_unlock_cl002",
+      "target_clue_id": "CL-002",
+      "conditions": {"type": "intent_matches", "intent_ids": ["ask_key", "ask_study_access"]}
+    },
+    {
+      "id": "rule_unlock_cl003",
+      "target_clue_id": "CL-003",
+      "conditions": {
+        "all": [
+          {"type": "clue_discovered", "clue_id": "CL-002"},
+          {"type": "intent_matches", "intent_ids": ["ask_alibi"]}
+        ]
+      }
+    },
+    {
+      "id": "rule_unlock_cl004",
+      "target_clue_id": "CL-004",
+      "conditions": {"type": "intent_matches", "intent_ids": ["ask_owner", "ask_sale"]}
+    },
+    {
+      "id": "rule_unlock_cl005",
+      "target_clue_id": "CL-005",
+      "conditions": {
+        "all": [
+          {"type": "clue_discovered", "clue_id": "CL-003"},
+          {"type": "intent_matches", "intent_ids": ["ask_library", "ask_hidden_location"]}
+        ]
+      }
+    }
+  ],
+  "deduction_rules": {
+    "actor": {"points": 25, "evidence_clue_ids": ["CL-002", "CL-003"]},
+    "method": {"points": 25, "evidence_clue_ids": ["CL-001", "CL-002"]},
+    "motive": {"points": 25, "evidence_clue_ids": ["CL-004"]},
+    "location": {"points": 25, "evidence_clue_ids": ["CL-003", "CL-005"]}
+  },
+  "endings": {
+    "complete": {
+      "title": "完全解決",
+      "text": "人物、方法、動機、最初の隠し場所の4項目すべてが真相と一致しました。青い宝石が消えた経緯を解き明かしました。"
+    },
+    "partial": {
+      "title": "部分解決",
+      "text": "推理の一部が真相と一致しました。残る項目と照らし合わせ、青い宝石が消えた経緯を振り返りましょう。"
+    },
+    "unresolved": {
+      "title": "未解決",
+      "text": "今回の推理では、青い宝石が消えた経緯を十分に説明できませんでした。事件の真相と推理を照らし合わせてみましょう。"
+    }
+  }
+}
