@@ -5,7 +5,7 @@
 VM-0a〜0eおよびVM-1a〜1hはACCEPTED。Phase 0・1・2はCLOSED。VM-2a〜2hはACCEPTED / CLOSED。ゲーム本体の実装はNOT_STARTED。実API・実機プレイ検証は未実施。
 
 ## 運用
-NOT_STARTED / READY / DESIGNED / AUTHORIZED / IMPLEMENTED / implemented-awaiting-review / VERIFIED / ACCEPTED / CLOSED / BLOCKED。依存タスク受入後に着手し、実装・コミット・push・公開は個別承認を得る。独立した小規模タスクはまとめてもよい。P番号は当該Phase完了を表す。Phase 3はREADY / NOT_AUTHORIZED。Phase 3のクローズとPhase 4の開始状態は個別レビューで扱う。
+NOT_STARTED / READY / DESIGNED / AUTHORIZED / IMPLEMENTED / implemented-awaiting-review / VERIFIED / ACCEPTED / CLOSED / BLOCKED。依存タスク受入後に着手し、実装・コミット・push・公開は個別承認を得る。独立した小規模タスクはまとめてもよい。P番号は当該Phase完了を表す。Phase 3はCOMPLETED / ACCEPTED / CLOSED。Phase 4はREADY / NOT_AUTHORIZED。
 
 ## Phase 0: 企画・要件定義（準備）
 
@@ -74,11 +74,13 @@ VM-3g受入証跡。Fakeを使ったWindowsの実ウィンドウで、質問送�
 
 VM-3h受入証跡。VM-F014の確定履歴確認とGUI-03の会話履歴表示部分を確認した。実IPCで0・20・21・43件のページ境界、履歴の欠落・重複がないこと、不採用ターンの除外、旧ID・旧版・不正カーソルの拒否を確認した。履歴取得の前後で状態版・ターン数・取得済み証拠が一致し、プロバイダー呼び出しは0件だった。WindowsでWPFをビルドし、実ウィンドウでボタンとCtrl+Lによる履歴表示、古い履歴の追加表示、狭幅でのスクロール、下書きと最新返信の保持、再開始時の履歴初期化を確認した。Windowsで既存171件と追加7件の計178件が合格し、スキップ・未実行は各0件だった。独立レビューでは実APIを無効にしてPython全101件と`compileall`が合格した。
 
+Phase 3完了証跡。固定事件CASE 001の開始、調査画面、公開情報のみを使ったFake会話、確定会話履歴の閲覧を確認した。Windowsの178件と、実APIを無効にした独立レビューのPython 101件が合格した。実API応答生成は`NOT_RUN`。正式なエレナ素材は未確認。v0.1.0の通しプレイ判定はPhase 4で行う。
+
 ## Phase 4: ゲーム進行エンジン（v0.1.0）
 
 | ID | タスク | 依存 | 完了条件 | 主担当機能要件 | 状態 |
 |---|---|---|---|---|---|
-| VM-4a | 質問意図解析 | P3 | 自由入力を構造化 | F015 | NOT_STARTED |
+| VM-4a | 質問意図解析 | P3 | 自由入力を構造化 | F015 | READY / NOT_AUTHORIZED |
 | VM-4b | 手がかり・証言管理 | 4a | 重複なしの証拠管理 | F019, F020, F021 | NOT_STARTED |
 | VM-4c | 情報開示ルール | 4b | 条件による開示 | F022 | NOT_STARTED |
 | VM-4d | AIへの情報供給制限 | 4c | 未許可情報を渡さない | F023 | NOT_STARTED |
