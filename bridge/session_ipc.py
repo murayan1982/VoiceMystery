@@ -17,7 +17,7 @@ _SCENARIO = _ROOT / "scenarios" / "fixed" / "case_001.json"
 _VERSION = 1
 _KEYS = {"protocol_version", "request_id", "session_id", "expected_state_version", "command", "payload"}
 _COMMANDS = {"new_game", "start_investigation", "investigate", "commit_turn", "cancel_turn",
-             "get_state", "get_history", "close_game", "shutdown"}
+             "get_state", "get_history", "start_deduction", "return_to_investigation", "close_game", "shutdown"}
 
 
 class _JSONObject(dict):
@@ -119,6 +119,10 @@ def _handle(manager, line, conversation):
             state = manager.get_state(session_id)
         elif command == "start_investigation":
             state = manager.start_investigation(session_id, expected)
+        elif command == "start_deduction":
+            state = manager.start_deduction(session_id, expected)
+        elif command == "return_to_investigation":
+            state = manager.return_to_investigation(session_id, expected)
         else:
             state = manager.close_game(session_id, expected)
     except (ScenarioSchemaError, ScenarioValidationError):

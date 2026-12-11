@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
 __all__ = ["GameSessionError", "GameSessionManager"]
 
-type _Phase = Literal["BRIEFING", "INVESTIGATING", "CLOSED"]
+type _Phase = Literal["BRIEFING", "INVESTIGATING", "DEDUCTION", "CLOSED"]
 # The scenario schema establishes the shape of these nested mappings.
 type _FrozenObject = Mapping[str, Any]
 type _FrozenValue = str | int | bool | _FrozenObject | tuple[_FrozenValue, ...]
@@ -150,7 +150,21 @@ class GameSessionManager:
     def start_investigation(self, session_id: str, expected_state_version: int) -> dict[str, JsonValue]:
         """Advance a briefing once and make the initial clues public."""
         current = self._require_transition(session_id, expected_state_version, ("BRIEFING",))
-        session = replace(current, phase="INVESTIGATING", state_version=current.state_version + 1)
+        return self._change_phase(current, "INVESTIGATING")
+
+    def start_deduction(self, session_id: str, expected_state_version: int) -> dict[str, JsonValue]:
+        """Enter deduction once all investigation proposals have been resolved."""
+        current = self._require_transition(session_id, expected_state_version, ("INVESTIGATING",))
+        self._require_no_pending(current)
+        return self._change_phase(current, "DEDUCTION")
+
+    def return_to_investigation(self, session_id: str, expected_state_version: int) -> dict[str, JsonValue]:
+        """Resume the same investigation without applying any answers."""
+        current = self._require_transition(session_id, expected_state_version, ("DEDUCTION",))
+        return self._change_phase(current, "INVESTIGATING")
+
+    def _change_phase(self, current: _Session, phase: _Phase) -> dict[str, JsonValue]:
+        session = replace(current, phase=phase, state_version=current.state_version + 1)
         snapshot = _public_state(session)
         self._session = session
         return snapshot
@@ -286,7 +300,7 @@ class GameSessionManager:
 
     def close_game(self, session_id: str, expected_state_version: int) -> dict[str, JsonValue]:
         """Return a final confirmation and invalidate the session identifier."""
-        current = self._require_transition(session_id, expected_state_version, ("BRIEFING", "INVESTIGATING"))
+        current = self._require_transition(session_id, expected_state_version, ("BRIEFING", "INVESTIGATING", "DEDUCTION"))
         session = replace(current, phase="CLOSED", state_version=current.state_version + 1)
         snapshot = _public_state(session)
         self._session = None

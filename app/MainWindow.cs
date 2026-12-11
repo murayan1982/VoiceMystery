@@ -21,6 +21,9 @@ namespace VoiceMystery
         private static readonly Brush AccentBrush = new SolidColorBrush(Color.FromRgb(179, 212, 224));
         private static readonly Brush StatusBrush = new SolidColorBrush(Color.FromRgb(255, 213, 149));
 
+        private static readonly string[] DeductionLabels = { "人物", "方法", "動機", "最初の隠し場所" };
+        private static readonly string[] DeductionFieldIds = { "Actor", "Method", "Motive", "Location" };
+
         private readonly SessionClient client = new SessionClient();
         private readonly Grid pageHost = new Grid();
         private readonly StackPanel content = new StackPanel { MaxWidth = 840 };
@@ -28,6 +31,9 @@ namespace VoiceMystery
         private readonly ScrollViewer scroll;
         private readonly TextBlock status;
         private PublicSession session;
+        private readonly string[] deductionDraft = new string[DeductionLabels.Length];
+        private string suspendedQuestion;
+        private string latestInvestigationReply;
         private TextBox questionDraft;
         private Button sendQuestion;
         private TextBlock draftNotice;
@@ -73,6 +79,9 @@ namespace VoiceMystery
 
         private void ShowTitle()
         {
+            Array.Clear(deductionDraft, 0, deductionDraft.Length);
+            suspendedQuestion = null;
+            latestInvestigationReply = null;
             ResetPage("Voice Mystery", "TitleHeading");
             AddAction("ニューゲーム", "NewGame", () => BeginOperation("事件を準備しています…", async () =>
             {
@@ -112,14 +121,81 @@ namespace VoiceMystery
             var evidence = new StackPanel();
             PopulateEvidence(evidence);
             InsertContent(InvestigationColumns(ScenePanel(), evidence));
-            var latestReply = Label("", 19, TextBrush);
-            latestReply.Visibility = Visibility.Collapsed;
+            var latestReply = Label(latestInvestigationReply ?? "", 19, TextBrush);
+            latestReply.Visibility = latestInvestigationReply == null ? Visibility.Collapsed : Visibility.Visible;
             latestReply.Margin = new Thickness(0, 20, 0, 0);
             AutomationProperties.SetAutomationId(latestReply, "LatestReply");
             InsertContent(latestReply);
             InsertContent(DraftPanel(latestReply, evidence));
             AddAction("会話履歴", "OpenHistory", OpenHistory, false);
+            AddAction("最終推理へ", "StartDeduction", StartDeduction, true);
             AddReturnAction();
+        }
+
+        private void StartDeduction()
+        {
+            if (historyView != null || questionDraft == null)
+                return;
+            BeginOperation("最終推理を開いています…", async () =>
+            {
+                string draft = questionDraft.Text;
+                session = await client.SendAsync("start_deduction", session);
+                if (!closing)
+                {
+                    suspendedQuestion = draft;
+                    ShowDeduction(false);
+                }
+            });
+        }
+
+        private void ShowDeduction(bool review)
+        {
+            ResetPage(review ? "回答の確認" : "最終推理", review ? "DeductionReviewHeading" : "DeductionHeading");
+            for (int i = 0; i < DeductionLabels.Length; i++)
+            {
+                int field = i;
+                string automationId = "Deduction" + DeductionFieldIds[field];
+                var heading = Label(DeductionLabels[field], 20, AccentBrush);
+                heading.Margin = new Thickness(0, 16, 0, 0);
+                InsertContent(heading);
+
+                string answer = deductionDraft[field] ?? "";
+                if (review)
+                {
+                    AddText(String.IsNullOrWhiteSpace(answer) ? "未回答" : answer, automationId + "Review");
+                    continue;
+                }
+
+                var input = new TextBox
+                {
+                    Text = answer, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, FontSize = 18,
+                    VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MinHeight = 56, MaxHeight = 140,
+                    Background = PanelBrush, Foreground = TextBrush, CaretBrush = TextBrush,
+                    BorderBrush = AccentBrush, Padding = new Thickness(10), Margin = new Thickness(0, 8, 0, 0)
+                };
+                InputMethod.SetIsInputMethodEnabled(input, true);
+                AutomationProperties.SetAutomationId(input, automationId + "Input");
+                AutomationProperties.SetLabeledBy(input, heading);
+                input.TextChanged += (sender, args) => deductionDraft[field] = input.Text;
+                InsertContent(input);
+            }
+
+            if (review)
+                AddAction("入力に戻る", "EditDeduction", () => ShowDeduction(false), true);
+            else
+                AddAction("回答を確認", "ReviewDeduction", () => ShowDeduction(true), true);
+            AddAction("調査に戻る", "ReturnToInvestigation", ReturnToInvestigation, false);
+            AddReturnAction();
+        }
+
+        private void ReturnToInvestigation()
+        {
+            BeginOperation("調査に戻っています…", async () =>
+            {
+                session = await client.SendAsync("return_to_investigation", session);
+                if (!closing)
+                    ShowInvestigation();
+            });
         }
 
         protected override void OnPreviewKeyDown(KeyEventArgs args)
@@ -333,7 +409,7 @@ namespace VoiceMystery
             panel.Children.Add(heading);
             var input = new TextBox
             {
-                AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, FontSize = 18,
+                Text = suspendedQuestion ?? "", AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, FontSize = 18,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MinHeight = 90, MaxHeight = 150,
                 Background = PanelBrush, Foreground = TextBrush, CaretBrush = TextBrush,
                 BorderBrush = AccentBrush, Padding = new Thickness(10), Margin = new Thickness(0, 8, 0, 8)
@@ -364,7 +440,8 @@ namespace VoiceMystery
                         return;
                     session = response.State;
                     PopulateEvidence(evidence);
-                    latestReply.Text = response.ReplyText;
+                    latestInvestigationReply = response.ReplyText;
+                    latestReply.Text = latestInvestigationReply;
                     latestReply.Visibility = Visibility.Visible;
                     input.Clear();
                     SetStatus("");

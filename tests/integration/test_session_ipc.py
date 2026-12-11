@@ -583,6 +583,14 @@ class IntentSessionIPCTests(_SessionIPCProcess):
                 prior_roles.append("intent_analyzer")
                 self.assertEqual(self._roles(), prior_roles)
 
+    def test_deduction_transitions_do_not_call_model_roles(self):
+        briefing = self._game("new_game")
+        session_id = briefing["session_id"]
+        self._game("start_investigation", session_id=session_id, expected_state_version=0)
+        self._game("start_deduction", session_id=session_id, expected_state_version=1)
+        self._game("return_to_investigation", session_id=session_id, expected_state_version=2)
+        self.assertEqual(self._roles(), [])
+
     def test_explicit_secret_request_bypasses_both_model_roles(self):
         briefing = self._game("new_game")
         initial = self._game("start_investigation", session_id=briefing["session_id"], expected_state_version=0)
@@ -614,6 +622,61 @@ class TurnCommitIPCTests(_SessionIPCProcess):
 
     def assert_state(self, expected):
         self.assertEqual(self._game("get_state", session_id=expected["session_id"]), expected)
+
+    def test_deduction_round_trip_preserves_acquired_evidence_history_and_commit_replay(self):
+        before = self._start()
+        commit = self._propose(self._question(before, "鍵について教えてください。"))
+        response = self._send(commit)
+        self.assertEqual(response["status"], "ok")
+        investigated = response["payload"]["state"]
+        history = self._history(investigated)
+        session_id = investigated["session_id"]
+        version = investigated["state_version"]
+        self.assertGreater(len(investigated["clues"]), len(before["clues"]))
+
+        deduction = self._game("start_deduction", session_id=session_id, expected_state_version=version)
+        self.assertEqual(deduction, dict(investigated, phase="DEDUCTION", state_version=version + 1, clues=[]))
+        self.assertEqual(self._send(commit), response)
+        self.assert_state(deduction)
+
+        resumed = self._game("return_to_investigation", session_id=session_id, expected_state_version=version + 1)
+        self.assertEqual(resumed, dict(investigated, state_version=version + 2))
+        self.assertEqual(self._history(resumed), history)
+        next_turn = self._investigate(self._question(resumed, "アリバイについて教えてください。"))["payload"]["state"]
+        self.assertEqual(next_turn["turn_count"], investigated["turn_count"] + 1)
+        self.assertEqual(next_turn["state_version"], version + 3)
+
+    def test_deduction_transition_rejections_keep_session_and_pending_proposal(self):
+        briefing = self._game("new_game")
+        session_id = briefing["session_id"]
+
+        def reject(command, code, state, **changes):
+            fields = dict(session_id=state["session_id"], expected_state_version=state["state_version"])
+            request = self._request(command, **dict(fields, **changes))
+            self._assert_error(self._send(request), code, request["request_id"])
+            self.assert_state(state)
+
+        reject("start_deduction", "invalid_phase", briefing)
+        before = self._game("start_investigation", session_id=session_id, expected_state_version=0)
+        reject("return_to_investigation", "invalid_phase", before)
+        reject("start_deduction", "session_mismatch", before, session_id="old")
+        reject("start_deduction", "state_conflict", before, expected_state_version=0)
+        reject("start_deduction", "invalid_request", before, payload={"actor": "回答例"})
+        commit = self._propose(self._question(before, "窓について教えてください。"))
+        reject("start_deduction", "proposal_pending", before)
+        response = self._send(commit)
+        self.assertEqual(response["status"], "ok")
+        version = response["state_version"]
+
+        deduction = self._game("start_deduction", session_id=session_id, expected_state_version=version)
+        reject("start_deduction", "invalid_phase", deduction)
+        reject("return_to_investigation", "state_conflict", deduction, expected_state_version=version)
+        reject("investigate", "invalid_phase", deduction, payload={"text": "質問"})
+        reject("get_history", "invalid_phase", deduction, payload={"before_turn": None})
+        closed = self._game("close_game", session_id=session_id, expected_state_version=version + 1)
+        self.assertEqual(closed, dict(deduction, phase="CLOSED", state_version=version + 2))
+        request = self._request("return_to_investigation", session_id=session_id, expected_state_version=version + 2)
+        self._assert_error(self._send(request), "session_mismatch", request["request_id"])
 
     def test_key_and_alibi_commit_in_separate_turns_with_canonical_text_and_history(self):
         before = self._start()

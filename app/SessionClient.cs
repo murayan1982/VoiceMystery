@@ -386,8 +386,23 @@ namespace VoiceMystery
                 if (command == "get_state")
                     Require(phase == current.Phase && version == current.Version);
                 else
-                    Require(phase == (command == "close_game" ? "CLOSED" : "INVESTIGATING")
-                        && version == current.Version + 1);
+                {
+                    string nextPhase = "INVESTIGATING";
+                    switch (command)
+                    {
+                        case "close_game":
+                            nextPhase = "CLOSED";
+                            break;
+                        case "start_deduction":
+                            Require(current.Phase == "INVESTIGATING" && turnCount == current.TurnCount);
+                            nextPhase = "DEDUCTION";
+                            break;
+                        case "return_to_investigation":
+                            Require(current.Phase == "DEDUCTION" && turnCount == current.TurnCount);
+                            break;
+                    }
+                    Require(phase == nextPhase && version == current.Version + 1);
+                }
             }
 
             var clues = new List<PublicClue>();
