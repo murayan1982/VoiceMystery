@@ -1,0 +1,325 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Runtime.Serialization.Json;
+using System.Text;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using System.Xml;
+using System.Xml.Linq;
+
+namespace VoiceMystery
+{
+    internal sealed class PublicClue
+    {
+        internal readonly string Title;
+        internal readonly string Evidence;
+
+        internal PublicClue(string title, string evidence)
+        {
+            Title = title;
+            Evidence = evidence;
+        }
+    }
+
+    internal sealed class PublicSession
+    {
+        internal readonly string Id;
+        internal readonly int Version;
+        internal readonly string Phase;
+        internal readonly string Title;
+        internal readonly string Overview;
+        internal readonly string Location;
+        internal readonly IList<PublicClue> Clues;
+
+        internal PublicSession(string id, int version, string phase, string title, string overview,
+            string location, IList<PublicClue> clues)
+        {
+            Id = id;
+            Version = version;
+            Phase = phase;
+            Title = title;
+            Overview = overview;
+            Location = location;
+            Clues = clues;
+        }
+    }
+
+    internal sealed class SessionRejectedException : Exception
+    {
+        internal readonly string Code;
+
+        internal SessionRejectedException(string code) : base("Session request rejected.")
+        {
+            Code = code;
+        }
+    }
+
+    internal sealed class SessionConnectionException : Exception
+    {
+        internal SessionConnectionException() : base("Session connection failed.") { }
+    }
+
+    // The window serializes requests. Transport tasks never mutate client ownership.
+    internal sealed class SessionClient
+    {
+        private const int RequestTimeout = 5000;
+        private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
+        private static readonly HashSet<string> ErrorCodes = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "invalid_request", "unsupported_protocol", "unknown_command", "scenario_invalid",
+            "session_mismatch", "state_conflict", "invalid_phase", "internal_error"
+        };
+
+        private readonly string root = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", ".."));
+        private Process process;
+        private Task stopping;
+        private string lastSessionId;
+
+        internal async Task<PublicSession> SendAsync(string command, PublicSession current)
+        {
+            try
+            {
+                if (stopping != null)
+                {
+                    await stopping;
+                    stopping = null;
+                }
+                if (process == null && command == "new_game")
+                    StartProcess();
+                Require(process != null);
+                PublicSession state = await ExchangeAsync(process, command, current, RequestTimeout);
+                if (command == "new_game")
+                {
+                    Require(state.Id != lastSessionId);
+                    lastSessionId = state.Id;
+                }
+                return state;
+            }
+            catch (SessionRejectedException)
+            {
+                throw;
+            }
+            catch (Exception)
+            {
+                // Any other failure leaves the command result unknown.
+            }
+            await AbortAsync();
+            throw new SessionConnectionException();
+        }
+
+        internal async Task ShutdownAsync(int milliseconds)
+        {
+            Process child = process;
+            if (child == null || milliseconds <= 0)
+            {
+                await AbortAsync();
+                return;
+            }
+
+            Stopwatch timer = Stopwatch.StartNew();
+            try
+            {
+                await ExchangeAsync(child, "shutdown", null, milliseconds);
+                int remaining = Math.Max(0, milliseconds - (int)timer.ElapsedMilliseconds);
+                await Task.Run(() => child.WaitForExit(remaining));
+            }
+            catch (Exception)
+            {
+                // A failed shutdown exchange still leads to process reclamation.
+            }
+            await AbortAsync();
+        }
+
+        internal Task AbortAsync()
+        {
+            if (process == null)
+                return stopping ?? Task.FromResult(false);
+            Process child = process;
+            process = null;
+            stopping = Task.Run(() =>
+            {
+                using (child)
+                {
+                    if (!child.HasExited)
+                    {
+                        try { child.Kill(); }
+                        catch (InvalidOperationException) { }
+                        catch (System.ComponentModel.Win32Exception)
+                        {
+                            if (!child.HasExited)
+                                throw;
+                        }
+                    }
+                    child.WaitForExit();
+                }
+            });
+            return stopping;
+        }
+
+        private void StartProcess()
+        {
+            string python = Path.Combine(root, ".venv", "Scripts", "python.exe");
+            string bridge = Path.Combine(root, "bridge", "session_ipc.py");
+            Require(File.Exists(python) && File.Exists(bridge));
+            var start = new ProcessStartInfo(python, "-I -B -u \"" + bridge + "\"")
+            {
+                WorkingDirectory = root,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = Utf8,
+                StandardErrorEncoding = Encoding.UTF8
+            };
+            process = Process.Start(start);
+            Require(process != null);
+            process.ErrorDataReceived += (sender, args) => { };
+            process.BeginErrorReadLine();
+        }
+
+        private static async Task<PublicSession> ExchangeAsync(Process child, string command,
+            PublicSession current, int milliseconds)
+        {
+            string requestId = Guid.NewGuid().ToString();
+            var request = new Dictionary<string, object>
+            {
+                { "protocol_version", 1 }, { "request_id", requestId },
+                { "session_id", current == null ? null : current.Id },
+                { "expected_state_version", current == null || command == "get_state" ? (int?)null : current.Version },
+                { "command", command }, { "payload", new Dictionary<string, object>() }
+            };
+            byte[] bytes = Utf8.GetBytes(new JavaScriptSerializer().Serialize(request) + "\n");
+            Task<string> read = Task.Run(() =>
+            {
+                Stream input = child.StandardInput.BaseStream;
+                input.Write(bytes, 0, bytes.Length);
+                input.Flush();
+                return child.StandardOutput.ReadLine();
+            });
+            using (var timeout = new System.Threading.CancellationTokenSource())
+            {
+                if (await Task.WhenAny(read, Task.Delay(milliseconds, timeout.Token)) != read)
+                {
+                    // The caller reclaims the process, which releases this read.
+                    ObserveFault(read);
+                    throw new SessionConnectionException();
+                }
+                timeout.Cancel();
+            }
+            return ReadResponse(await read, requestId, command, current);
+        }
+
+        private static void ObserveFault(Task task)
+        {
+            task.ContinueWith(failed => GC.KeepAlive(failed.Exception), TaskContinuationOptions.OnlyOnFaulted);
+        }
+
+        private static PublicSession ReadResponse(string line, string requestId, string command, PublicSession current)
+        {
+            Require(line != null);
+            XElement root;
+            using (XmlDictionaryReader reader = JsonReaderWriterFactory.CreateJsonReader(
+                Utf8.GetBytes(line), XmlDictionaryReaderQuotas.Max))
+                root = XElement.Load(reader, LoadOptions.PreserveWhitespace);
+            Dictionary<string, XElement> outer = Object(root, "protocol_version", "request_id", "session_id",
+                "status", "state_version", "payload");
+            Require(Number(outer["protocol_version"]) == 1 && Text(outer["request_id"]) == requestId);
+
+            string status = Text(outer["status"]);
+            XElement payload = outer["payload"];
+            if (status == "error")
+            {
+                Require(IsType(outer["session_id"], "null") && IsType(outer["state_version"], "null"));
+                string code = Text(Object(payload, "code")["code"]);
+                Require(ErrorCodes.Contains(code));
+                throw new SessionRejectedException(code);
+            }
+            Require(status == "ok");
+            if (command == "shutdown")
+            {
+                Require(IsType(outer["session_id"], "null") && IsType(outer["state_version"], "null"));
+                Object(payload);
+                return null;
+            }
+
+            var state = Object(payload, "session_id", "scenario_id", "phase", "state_version", "turn_count",
+                "title", "public_overview", "location", "background_asset_id", "character", "clues");
+            var character = Object(state["character"], "id", "name", "role", "portrait_asset_id");
+            foreach (XElement field in character.Values)
+                Text(field);
+            Text(state["scenario_id"]);
+            Text(state["background_asset_id"]);
+            Require(Number(state["turn_count"]) >= 0);
+
+            string id = Text(state["session_id"]);
+            int version = Number(state["state_version"]);
+            string phase = Text(state["phase"]);
+            Guid sessionGuid;
+            Require(Guid.TryParseExact(id, "D", out sessionGuid) && id[14] == '4'
+                && id == Text(outer["session_id"]) && version == Number(outer["state_version"]));
+            if (command == "new_game")
+                Require(phase == "BRIEFING" && version == 0);
+            else
+            {
+                Require(current != null && id == current.Id);
+                if (command == "get_state")
+                    Require(phase == current.Phase && version == current.Version);
+                else
+                    Require(phase == (command == "close_game" ? "CLOSED" : "INVESTIGATING")
+                        && version == current.Version + 1);
+            }
+
+            var clues = new List<PublicClue>();
+            XElement items = state["clues"];
+            Require(IsType(items, "array"));
+            foreach (XElement item in items.Elements())
+            {
+                var clue = Object(item, "id", "title", "canonical_evidence");
+                Text(clue["id"]);
+                clues.Add(new PublicClue(Text(clue["title"]), Text(clue["canonical_evidence"])));
+            }
+            Require(phase == "INVESTIGATING" || clues.Count == 0);
+            return new PublicSession(id, version, phase, Text(state["title"]), Text(state["public_overview"]),
+                Text(state["location"]), clues.AsReadOnly());
+        }
+
+        private static Dictionary<string, XElement> Object(XElement element, params string[] keys)
+        {
+            Require(IsType(element, "object"));
+            var values = new Dictionary<string, XElement>(StringComparer.Ordinal);
+            foreach (XElement child in element.Elements())
+                values.Add(child.Name.LocalName, child);
+            Require(values.Count == keys.Length && Array.TrueForAll(keys, values.ContainsKey));
+            return values;
+        }
+
+        private static bool IsType(XElement element, string type)
+        {
+            return (string)element.Attribute("type") == type;
+        }
+
+        private static string Text(XElement element)
+        {
+            Require(IsType(element, "string"));
+            return element.Value;
+        }
+
+        private static int Number(XElement element)
+        {
+            int value = 0;
+            Require(IsType(element, "number") && int.TryParse(element.Value, NumberStyles.AllowLeadingSign,
+                CultureInfo.InvariantCulture, out value));
+            return value;
+        }
+
+        private static void Require(bool condition)
+        {
+            if (!condition)
+                throw new SessionConnectionException();
+        }
+    }
+}
