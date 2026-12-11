@@ -5,7 +5,7 @@
 VM-0a〜0eおよびVM-1a〜1hはACCEPTED。Phase 0・1・2はCLOSED。VM-2a〜2hはACCEPTED / CLOSED。ゲーム本体の実装はNOT_STARTED。実API・実機プレイ検証は未実施。
 
 ## 運用
-NOT_STARTED / READY / DESIGNED / AUTHORIZED / IMPLEMENTED / implemented-awaiting-review / VERIFIED / ACCEPTED / CLOSED / BLOCKED。依存タスク受入後に着手し、実装・コミット・push・公開は個別承認を得る。独立した小規模タスクはまとめてもよい。P番号は当該Phase完了を表す。Phase 3はREADY / NOT_AUTHORIZED。VM-3c以降は未承認・未着手。
+NOT_STARTED / READY / DESIGNED / AUTHORIZED / IMPLEMENTED / implemented-awaiting-review / VERIFIED / ACCEPTED / CLOSED / BLOCKED。依存タスク受入後に着手し、実装・コミット・push・公開は個別承認を得る。独立した小規模タスクはまとめてもよい。P番号は当該Phase完了を表す。Phase 3はREADY / NOT_AUTHORIZED。VM-3d以降は未承認・未着手。
 
 ## Phase 0: 企画・要件定義（準備）
 
@@ -49,8 +49,8 @@ NOT_STARTED / READY / DESIGNED / AUTHORIZED / IMPLEMENTED / implemented-awaiting
 |---|---|---|---|---|---|
 | VM-3a | シナリオスキーマ | P2 | 読み込み・型検証 | F043, F003 | ACCEPTED |
 | VM-3b | CASE 001作成 | 3a | 基準シナリオ完成 | — | ACCEPTED |
-| VM-3c | シナリオ検証器 | 3b | 構造・参照・到達可能性検証 | F044, F045 | READY / NOT_AUTHORIZED |
-| VM-3d | ゲームセッション | 3c | 開始・終了・リセット | F002, F005, F009, F010, F024 | NOT_STARTED |
+| VM-3c | シナリオ検証器 | 3b | 構造・参照・到達可能性検証 | F044, F045 | ACCEPTED |
+| VM-3d | ゲームセッション | 3c | 開始・終了・リセット | F002, F005, F009, F010, F024 | READY / NOT_AUTHORIZED |
 | VM-3e | タイトル・事件概要UI | 3d | 事件開始操作 | F001, F004 | NOT_STARTED |
 | VM-3f | キャラクター・調査UI | 3e | 立ち絵・入力欄表示 | F011 | NOT_STARTED |
 | VM-3g | FWテキスト会話 | 3d,3f | 公開情報のみで応答、未実装開示は拒否。延期した実テキストセッション生成・終了を、SDKクライアント生成と実API通信の許可を分けた契約で検証 | F012, F013, F016 | NOT_STARTED |
@@ -59,6 +59,8 @@ NOT_STARTED / READY / DESIGNED / AUTHORIZED / IMPLEMENTED / implemented-awaiting
 VM-3a受入証跡。Windowsで既存77件と新規34件の計111件が合格した。実FW統合7件を含み、スキップは0件。独立レビューでも新規34件が合格した。SCN-01全体とVM-F003の完了判定は後続に残す。
 
 VM-3b受入証跡。既存の `load_scenario()` でCASE 001の読込に成功した。Windowsで全111件が合格し、実FW統合7件を含み、スキップは0件だった。独立レビューで時系列、正解4項目の根拠、開示条件を照合した。素材登録と正式な到達可能性検証はVM-3cで行う。SCN-01全体とVM-F003の完了判定は後続に残す。
+
+VM-3c受入証跡。`load_validated_scenario()` でCASE 001の読み込みに成功し、全5証拠に到達した。Windowsで既存111件と新規20件の計131件が合格した。実FW統合7件を含み、スキップ・未実行は各0件だった。独立レビューではスキーマ34件と検証器20件の計54件が合格した。SCN-01全体とVM-F003の完了判定は後続のゲーム開始経路に残す。
 
 ## Phase 4: ゲーム進行エンジン（v0.1.0）
 
@@ -140,7 +142,7 @@ VM-3b受入証跡。既存の `load_scenario()` でCASE 001の読込に成功し
 | VM-8i | 開発完了記録 | 8h | 全タスク受入・記録完了 | — | NOT_STARTED |
 
 ## 集計
-承認済みタスク23/83、実装済み機能要件0/57。累計タスク数は準備21、v0.1.0 39、v0.2.0 51、v1.0.0 83。要件IDはVM-Fの省略表記。主担当は追跡用の暫定割当で、受入時は横断的に検証する。
+承認済みタスク24/83、実装済み機能要件0/57。累計タスク数は準備21、v0.1.0 39、v0.2.0 51、v1.0.0 83。要件IDはVM-Fの省略表記。主担当は追跡用の暫定割当で、受入時は横断的に検証する。
 
 ## 非機能要件の主な検証担当
 N001: 3d/4j/6i/7d、N002: 2c/2f/7i/8d、N003: 1e/1f/4j、N004: 4i/5k/7g、N005: 4i/5g/7f、N006: 2g/4j/7k、N007: 1d/6j/7k、N008: 8b/8c/8g、N009: 5b/5k/7i、N010: 2f/6h/7g、N011: 4j/5l/7k、N012: 4d/4e/6g/7c/7i。
