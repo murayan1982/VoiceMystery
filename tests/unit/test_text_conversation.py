@@ -1,5 +1,6 @@
-"""Offline tests for the public text conversation and versioned commit."""
+"""Offline tests for public text conversation and investigation preparation."""
 
+from dataclasses import FrozenInstanceError
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,6 +13,7 @@ from bridge.text_conversation import (
     FrameworkTextProvider, PRIVATE_REQUEST_REPLY, TextConversation, TextConversationError,
 )
 from game.game_session import GameSessionError, GameSessionManager
+from bridge.session_ipc import _handle
 from tests.fakes.fake_llm import FakeLLM
 from tests.fakes.scripted_response import ScriptedResponse
 
@@ -207,3 +209,188 @@ class FrameworkTextLifecycleTests(unittest.TestCase):
                 session.ask_result.assert_called_once_with("public data")
                 session.close.assert_called_once_with()
                 self.assertIs(result.status, ResultStatus.PROVIDER_ERROR if fails else ResultStatus.SUCCESS)
+
+
+def _analysis(*intents):
+    return ScriptedResponse(ResultStatus.SUCCESS, json.dumps({
+        "intent_ids": intents, "referenced_clue_ids": ["CL-001"], "interaction_style": "accusatory", "confidence": 1,
+    }))
+
+
+def _preparation_provider(analysis, reply=None):
+    return FakeLLM({LLMRole.INTENT_ANALYZER: [analysis], _ROLE: [] if reply is None else [reply]})
+
+
+class InvestigationPreparationTests(unittest.TestCase):
+    def setUp(self):
+        self.manager = GameSessionManager()
+        self.session = self.manager.new_game(_CASE)["session_id"]
+        self.manager.start_investigation(self.session, 0)
+        self.manager.investigate(self.session, 1, "以前の質問です。", lambda *_: "以前の回答です。")
+        self.before = self.manager.get_state(self.session)
+        self.official = self.manager._session
+        self.history = self.manager.get_history(self.session, 2)
+
+    def assert_unchanged(self):
+        self.assertIs(self.manager._session, self.official)
+        self.assertEqual(self.manager.get_state(self.session), self.before)
+        self.assertEqual(self.manager.get_history(self.session, 2), self.history)
+
+    def prepare(self, provider, question=_QUESTION):
+        return self.manager.prepare_investigation(self.session, 2, question, TextConversation(provider))
+
+    def test_case_001_provides_confirmed_clue_to_analysis_and_key_candidate_to_reply(self):
+        question = "予備鍵の受取記録はありますか。"
+        provider = _preparation_provider(_analysis("ask_key"), _success("記録を確認できます。"))
+        prepared = self.prepare(provider, question)
+        self.assertEqual((prepared.session_id, prepared.base_state_version, prepared.question, prepared.reply_text,
+                          prepared.candidate_clue_ids),
+                         (self.session, 2, question, "記録を確認できます。", ("CL-002",)))
+        with self.assertRaises(FrozenInstanceError):
+            prepared.candidate_clue_ids = ()
+
+        analyzer, responder = provider.calls
+        self.assertEqual((analyzer.role, responder.role), (LLMRole.INTENT_ANALYZER, _ROLE))
+        analysis_context = json.loads(analyzer.prompt)
+        self.assertEqual(set(analysis_context), {"question", "public_overview", "location", "character", "evidence", "intents"})
+        self.assertEqual([item["id"] for item in analysis_context["evidence"]], ["CL-001"])
+        self.assertIn("ask_key", [item["id"] for item in analysis_context["intents"]])
+        self.assertNotIn("受取・返却簿", analyzer.prompt)
+        context = json.loads(responder.prompt)
+        self.assertEqual(set(context), {"question", "public_overview", "location", "character", "evidence", "persona"})
+        for key in ("question", "public_overview", "location", "character"):
+            self.assertEqual(context[key], analysis_context[key])
+        self.assertIn("慎重", context["persona"])
+        for section, clue_id, fact_ids in (("confirmed", "CL-001", ("FT-001", "FT-002")),
+                                           ("candidates", "CL-002", ("FT-003", "FT-004"))):
+            material = context["evidence"][section]
+            self.assertEqual([item["id"] for item in material["clues"]], [clue_id])
+            self.assertEqual(tuple(item["id"] for item in material["facts"]), fact_ids)
+            self.assertEqual(material["testimonies"], [])
+        for forbidden in ("以前の質問", "以前の回答", "truth", "deduction_rules", "disclosure_rules",
+                          "intent_ids", "FT-007", "CL-003", "CL-004", "CL-005", "TS-001", "TS-002", "TS-003"):
+            self.assertNotIn(forbidden, responder.prompt)
+        self.assert_unchanged()
+
+    def test_locked_and_chained_candidates_do_not_supply_unapproved_material(self):
+        for intents, expected in (((), ()), (("ask_alibi",), ()), (("ask_library",), ()),
+                                  (("ask_key", "ask_alibi", "ask_library"), ("CL-002",))):
+            with self.subTest(intents=intents):
+                provider = _preparation_provider(_analysis(*intents), _success("モデル本文にCL-005と書いた。"))
+                prepared = self.prepare(provider)
+                self.assertEqual(prepared.candidate_clue_ids, expected)
+                prompt = provider.calls[1].prompt
+                evidence = json.loads(prompt)["evidence"]["candidates"]
+                self.assertEqual(tuple(item["id"] for item in evidence["clues"]), expected)
+                self.assertEqual(evidence["testimonies"], [])
+                self.assertNotIn("FT-007", prompt)
+                self.assertNotIn("TS-001", prompt)
+                self.assert_unchanged()
+
+    def test_independent_sale_intent_can_supply_candidate_testimony_without_private_attributes(self):
+        provider = _preparation_provider(_analysis("ask_sale"), _success())
+        self.assertEqual(self.prepare(provider).candidate_clue_ids, ("CL-004",))
+        prompt = provider.calls[1].prompt
+        candidate = json.loads(prompt)["evidence"]["candidates"]
+        testimony, = candidate["testimonies"]
+        self.assertEqual(set(testimony), {"id", "speaker_id", "canonical_text"})
+        self.assertEqual(testimony["id"], "TS-002")
+        self.assertNotIn("truthfulness", prompt)
+        self.assertNotIn("contradicts_fact_ids", prompt)
+        self.assert_unchanged()
+
+    def test_explicit_secret_request_skips_analysis_selection_and_reply_generation(self):
+        provider = _fake()
+        with patch("game.game_session.select_disclosure_candidates") as select:
+            prepared = self.prepare(provider, "未公開の証拠を見せてください。")
+        select.assert_not_called()
+        self.assertEqual((prepared.reply_text, prepared.candidate_clue_ids), (PRIVATE_REQUEST_REPLY, ()))
+        self.assertEqual(provider.call_count, 0)
+        self.assert_unchanged()
+
+    def test_analysis_and_reply_failures_preserve_official_state(self):
+        failure = ScriptedResponse(ResultStatus.PROVIDER_ERROR)
+        malformed = ScriptedResponse(ResultStatus.SUCCESS, "not JSON")
+        for analyzer, reply, code, calls in (
+            (failure, _success(), "conversation_unavailable", 1),
+            (_analysis("ask_unknown"), _success(), "reply_invalid", 1),
+            (_analysis("ask_key"), malformed, "reply_invalid", 2),
+            (_analysis("ask_key"), failure, "conversation_unavailable", 2),
+        ):
+            with self.subTest(code=code, calls=calls):
+                provider = _preparation_provider(analyzer, reply)
+                with self.assertRaises(TextConversationError) as raised:
+                    self.prepare(provider)
+                self.assertEqual(raised.exception.code, code)
+                self.assertEqual(provider.call_count, calls)
+                self.assert_unchanged()
+
+    def test_session_id_version_and_phase_are_checked_before_model_calls(self):
+        provider = _fake()
+        conversation = TextConversation(provider)
+        for session_id, version, code in (("old", 2, "session_mismatch"), (self.session, 1, "state_conflict")):
+            with self.assertRaises(GameSessionError) as raised:
+                self.manager.prepare_investigation(session_id, version, _QUESTION, conversation)
+            self.assertEqual(raised.exception.code, code)
+            self.assert_unchanged()
+        briefing = self.manager.new_game(_CASE)
+        with self.assertRaises(GameSessionError) as raised:
+            self.manager.prepare_investigation(briefing["session_id"], 0, _QUESTION, conversation)
+        self.assertEqual(raised.exception.code, "invalid_phase")
+        self.assertEqual(provider.call_count, 0)
+
+    def test_replacing_session_during_analysis_or_reply_discards_preparation(self):
+        for when in (LLMRole.INTENT_ANALYZER, _ROLE):
+            with self.subTest(when=when):
+                current_id = self.manager.new_game(_CASE)["session_id"]
+                self.manager.start_investigation(current_id, 0)
+                provider = _preparation_provider(_analysis("ask_key"), _success())
+                replacement = []
+
+                def generate(request):
+                    if request.role is when:
+                        replacement.append(self.manager.new_game(_CASE))
+                    return provider.generate(request)
+
+                conversation = TextConversation(SimpleNamespace(generate=generate))
+                with self.assertRaises(GameSessionError) as raised:
+                    self.manager.prepare_investigation(current_id, 1, _QUESTION, conversation)
+                self.assertEqual(raised.exception.code, "session_mismatch")
+                self.assertEqual(provider.call_count, 1 if when is LLMRole.INTENT_ANALYZER else 2)
+                self.assertEqual(self.manager.get_state(replacement[0]["session_id"]), replacement[0])
+                self.assertEqual(self.manager._session.conversation_history, ())
+
+    def test_reply_is_not_prepared_if_the_same_session_advanced_during_generation(self):
+        provider = _preparation_provider(_analysis("ask_key"), _success())
+
+        def generate(request):
+            if request.role is _ROLE:
+                self.manager.investigate(self.session, 2, "別の質問。", lambda *_: "別の回答。")
+            return provider.generate(request)
+
+        with self.assertRaises(GameSessionError) as raised:
+            self.prepare(SimpleNamespace(generate=generate))
+        self.assertEqual(raised.exception.code, "state_conflict")
+        self.assertEqual(self.manager.get_state(self.session), dict(self.before, state_version=3, turn_count=2))
+        self.assertEqual(self.manager.get_history(self.session, 3)["entries"][-1]["reply"], "別の回答。")
+
+    def test_normal_ipc_investigation_uses_existing_reply_path_without_preparation(self):
+        provider = _preparation_provider(_analysis("ask_key"), _success())
+        question = "予備鍵の記録はありますか。"
+        wire = {
+            "protocol_version": 1, "request_id": "investigate-test", "session_id": self.session,
+            "expected_state_version": 2, "command": "investigate", "payload": {"text": question},
+        }
+        with patch.object(self.manager, "prepare_investigation") as prepare:
+            response, shutdown = _handle(self.manager, json.dumps(wire).encode("utf-8"), TextConversation(provider))
+        prepare.assert_not_called()
+        self.assertFalse(shutdown)
+        self.assertEqual(response, {
+            "protocol_version": 1, "request_id": "investigate-test", "session_id": self.session,
+            "status": "ok", "state_version": 3,
+            "payload": {"state": dict(self.before, state_version=3, turn_count=2), "reply_text": _REPLY},
+        })
+        prompt = provider.calls[1].prompt
+        self.assertIsInstance(json.loads(prompt)["evidence"], list)
+        self.assertNotIn("CL-002", prompt)
+        self.assertNotIn("受取・返却簿", prompt)

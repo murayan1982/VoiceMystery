@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from bridge.config import load_config
 from bridge.framework_runtime import FrameworkRuntime
-from bridge.intent_analysis import IntentAnalyzer, IntentAnalysisError, unique_json_object
+from bridge.intent_analysis import IntentAnalyzer, IntentAnalysisError, IntentResult, unique_json_object
 from bridge.provider_contract import LLMProvider, LLMRequest, LLMRole, ProviderResult, ResultStatus
 
 QUESTION_LIMIT = 1000
@@ -63,27 +63,44 @@ class TextConversation:
         self._provider = provider
         self._analyzer = IntentAnalyzer(provider)
 
-    def respond(
-        self, state: dict, question: str, *, intent_vocabulary: Sequence[dict[str, str]] | None = None,
-    ) -> str:
+    @staticmethod
+    def refusal_for(question: str) -> str | None:
         if not valid_question(question):
             raise TextConversationError("invalid_request")
         normalized = unicodedata.normalize("NFKC", question).casefold()
         if _PRIVATE.search(normalized) and _ASK.search(normalized):
             return PRIVATE_REQUEST_REPLY
+        return None
+
+    def analyze_intents(self, state: dict, question: str, vocabulary: Sequence[dict[str, str]]) -> IntentResult:
+        try:
+            return self._analyzer.analyze(state, question, vocabulary)
+        except IntentAnalysisError as error:
+            raise TextConversationError(error.code) from None
+
+    def respond(
+        self, state: dict, question: str, *, intent_vocabulary: Sequence[dict[str, str]] | None = None,
+    ) -> str:
+        refusal = self.refusal_for(question)
+        if refusal is not None:
+            return refusal
 
         if intent_vocabulary is not None:
-            try:
-                self._analyzer.analyze(state, question, intent_vocabulary)
-            except IntentAnalysisError as error:
-                raise TextConversationError(error.code) from None
+            self.analyze_intents(state, question, intent_vocabulary)
+        evidence = [{"title": clue["title"], "text": clue["canonical_evidence"]} for clue in state["clues"]]
+        return self._generate_reply(state, question, evidence)
 
+    def reply_with_materials(self, state: dict, question: str, evidence: dict) -> str:
+        """Request a prepared reply using only the materials projected by the engine."""
+        return self._generate_reply(state, question, evidence)
+
+    def _generate_reply(self, state: dict, question: str, evidence: dict | list) -> str:
         character = state["character"]
         context = {
             "public_overview": state["public_overview"],
             "location": state["location"],
             "character": {"name": character["name"], "role": character["role"]},
-            "evidence": [{"title": clue["title"], "text": clue["canonical_evidence"]} for clue in state["clues"]],
+            "evidence": evidence,
             "persona": _PERSONA,
             "question": question,
         }

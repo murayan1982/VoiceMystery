@@ -6,12 +6,17 @@ from hashlib import sha256
 import json
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
 from game.clue_state import ClueState, register_clues
+from game.disclosure_rules import select_disclosure_candidates
+from game.investigation_context import PreparedInvestigation, project_investigation_evidence
 from game.scenario_schema import JsonValue
 from game.scenario_validation import load_validated_scenario
+
+if TYPE_CHECKING:
+    from bridge.text_conversation import TextConversation
 
 __all__ = ["GameSessionError", "GameSessionManager"]
 
@@ -103,6 +108,13 @@ def _public_state(session: _Session) -> dict[str, JsonValue]:
     }
 
 
+def _intent_vocabulary(session: _Session) -> tuple[dict[str, str], ...]:
+    return tuple(
+        {key: intent[key] for key in ("id", "label", "description")}
+        for intent in session.scenario["intents"]
+    )
+
+
 class GameSessionManager:
     """Manage a single active session for a caller that serializes operations."""
 
@@ -130,11 +142,7 @@ class GameSessionManager:
 
     def get_intent_vocabulary(self, session_id: str) -> tuple[dict[str, str], ...]:
         """Project the neutral intent vocabulary for this session's analyzer."""
-        session = self._require_session(session_id)
-        return tuple(
-            {key: intent[key] for key in ("id", "label", "description")}
-            for intent in session.scenario["intents"]
-        )
+        return _intent_vocabulary(self._require_session(session_id))
 
     def get_history(
         self, session_id: str, expected_state_version: int, before_turn: int | None = None,
@@ -174,6 +182,24 @@ class GameSessionManager:
         snapshot = _public_state(session)
         self._session = session
         return snapshot, reply
+
+    def prepare_investigation(
+        self, session_id: str, expected_state_version: int, question: str, conversation: "TextConversation",
+    ) -> PreparedInvestigation:
+        """Prepare an internal reply and candidates without changing official state."""
+        current = self._require_transition(session_id, expected_state_version, ("INVESTIGATING",))
+        reply = conversation.refusal_for(question)
+        candidates: tuple[str, ...] = ()
+        if reply is None:
+            snapshot = _public_state(current)
+            result = conversation.analyze_intents(snapshot, question, _intent_vocabulary(current))
+            self._require_transition(session_id, expected_state_version, ("INVESTIGATING",))
+            candidates = select_disclosure_candidates(current.scenario, current.clue_state, result.intent_ids)
+            evidence = project_investigation_evidence(current.scenario, current.clue_state, candidates)
+            reply = conversation.reply_with_materials(snapshot, question, evidence)
+
+        self._require_transition(session_id, expected_state_version, ("INVESTIGATING",))
+        return PreparedInvestigation(session_id, expected_state_version, question, reply, candidates)
 
     def close_game(self, session_id: str, expected_state_version: int) -> dict[str, JsonValue]:
         """Return a final confirmation and invalidate the session identifier."""
