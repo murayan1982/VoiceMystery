@@ -1,5 +1,6 @@
 """Project public conversation context, validate replies, and adapt the FW text API."""
 
+from collections.abc import Sequence
 from contextlib import redirect_stderr, redirect_stdout
 import json
 import logging
@@ -10,6 +11,7 @@ from uuid import uuid4
 
 from bridge.config import load_config
 from bridge.framework_runtime import FrameworkRuntime
+from bridge.intent_analysis import IntentAnalyzer, IntentAnalysisError, unique_json_object
 from bridge.provider_contract import LLMProvider, LLMRequest, LLMRole, ProviderResult, ResultStatus
 
 QUESTION_LIMIT = 1000
@@ -41,18 +43,9 @@ def valid_question(text: object) -> bool:
     return _valid_text(text, QUESTION_LIMIT)
 
 
-def _unique_object(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError
-        result[key] = value
-    return result
-
-
 def _reply_text(raw: str) -> str:
     try:
-        reply = json.loads(raw, object_pairs_hook=_unique_object)
+        reply = json.loads(raw, object_pairs_hook=unique_json_object)
     except (ValueError, TypeError, RecursionError):
         raise TextConversationError("reply_invalid") from None
     if not isinstance(reply, dict) or reply.keys() != {"reply_text"}:
@@ -68,13 +61,22 @@ def _reply_text(raw: str) -> str:
 class TextConversation:
     def __init__(self, provider: LLMProvider) -> None:
         self._provider = provider
+        self._analyzer = IntentAnalyzer(provider)
 
-    def respond(self, state: dict, question: str) -> str:
+    def respond(
+        self, state: dict, question: str, *, intent_vocabulary: Sequence[dict[str, str]] | None = None,
+    ) -> str:
         if not valid_question(question):
             raise TextConversationError("invalid_request")
         normalized = unicodedata.normalize("NFKC", question).casefold()
         if _PRIVATE.search(normalized) and _ASK.search(normalized):
             return PRIVATE_REQUEST_REPLY
+
+        if intent_vocabulary is not None:
+            try:
+                self._analyzer.analyze(state, question, intent_vocabulary)
+            except IntentAnalysisError as error:
+                raise TextConversationError(error.code) from None
 
         character = state["character"]
         context = {
@@ -111,20 +113,20 @@ class FrameworkTextProvider:
             if self._config is None:
                 self._config = load_config(app_root=self._runtime.app_root, fw_root=self._runtime.fw_root)
             if self._config.allow_real_api:
-                result = self._ask(request.prompt)
+                result = self._ask(request)
                 if result.is_completed and isinstance(result.text, str):
                     return ProviderResult(request.request_id, ResultStatus.SUCCESS, result.text)
         except Exception:
             pass  # Provider failures are reported without diagnostics or credential values.
         return failure
 
-    def _ask(self, prompt: str):
+    def _ask(self, request: LLMRequest):
         previous_level = logging.root.manager.disable
         logging.disable(logging.CRITICAL)
         try:
             with open(os.devnull, "w", encoding="utf-8") as sink, redirect_stdout(sink), redirect_stderr(sink):
-                with self._runtime.live_text_session(self._config) as session:
-                    result = session.ask_result(prompt)
+                with self._runtime.live_text_session(self._config, role=request.role) as session:
+                    result = session.ask_result(request.prompt)
                     self._runtime.verify_loaded_origins()
                     return result
         finally:

@@ -98,7 +98,10 @@ def _handle(manager, line, conversation):
             history = manager.get_history(session_id, expected, payload["before_turn"])
             return _response(request_id, "ok", history, session_id, expected), False
         if command == "investigate":
-            state, reply = manager.investigate(session_id, expected, payload["text"], conversation.respond)
+            def respond(snapshot, question):
+                return conversation.respond(snapshot, question, intent_vocabulary=manager.get_intent_vocabulary(session_id))
+
+            state, reply = manager.investigate(session_id, expected, payload["text"], respond)
             return _response(request_id, "ok", {"state": state, "reply_text": reply},
                              state["session_id"], state["state_version"]), False
         if command == "new_game":

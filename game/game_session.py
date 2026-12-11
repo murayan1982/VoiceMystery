@@ -133,6 +133,14 @@ class GameSessionManager:
         """Return a fresh public snapshot of the active session."""
         return _public_state(self._require_session(session_id))
 
+    def get_intent_vocabulary(self, session_id: str) -> tuple[dict[str, str], ...]:
+        """Project the neutral intent vocabulary for this session's analyzer."""
+        session = self._require_session(session_id)
+        return tuple(
+            {key: intent[key] for key in ("id", "label", "description")}
+            for intent in session.scenario["intents"]
+        )
+
     def get_history(
         self, session_id: str, expected_state_version: int, before_turn: int | None = None,
     ) -> dict[str, JsonValue | None]:

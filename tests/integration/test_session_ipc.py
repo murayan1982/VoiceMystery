@@ -26,7 +26,9 @@ from bridge.provider_contract import LLMRole, ResultStatus
 from bridge.text_conversation import TextConversation
 from tests.fakes.fake_llm import FakeLLM
 from tests.fakes.scripted_response import ScriptedResponse
-provider = FakeLLM({LLMRole.CHARACTER_RESPONDER: [
+intent = ScriptedResponse(ResultStatus.SUCCESS,
+    '{"intent_ids":[],"referenced_clue_ids":[],"interaction_style":"neutral","confidence":0}')
+provider = FakeLLM({LLMRole.INTENT_ANALYZER: [intent] * 3, LLMRole.CHARACTER_RESPONDER: [
     ScriptedResponse(ResultStatus.SUCCESS, '{"reply_text":"窓は内側から施錠されていました。"}'),
     ScriptedResponse(ResultStatus.SUCCESS, '{"reply_text":"a","reply_text":"b"}'),
     ScriptedResponse(ResultStatus.PROVIDER_ERROR),
@@ -43,6 +45,8 @@ from bridge.text_conversation import TextConversation
 from tests.fakes.fake_llm import FakeLLM
 from tests.fakes.scripted_response import ScriptedResponse
 role = LLMRole.CHARACTER_RESPONDER
+analyzer = FakeLLM({LLMRole.INTENT_ANALYZER: [ScriptedResponse(ResultStatus.SUCCESS,
+    '{"intent_ids":[],"referenced_clue_ids":[],"interaction_style":"neutral","confidence":0}')] * 50})
 normal = FakeLLM({role: [
     ScriptedResponse(ResultStatus.SUCCESS, json.dumps({'reply_text': f'返信 {number}\\n次の行'}))
     for number in range(1, 46)
@@ -53,8 +57,43 @@ failures = FakeLLM({role: [
 ]})
 class Provider:
     def generate(self, request):
+        if request.role is LLMRole.INTENT_ANALYZER:
+            return analyzer.generate(request)
         question = json.loads(request.prompt)['question']
         return (failures if question.startswith('検証用失敗') else normal).generate(request)
+raise SystemExit(session_ipc.main(TextConversation(Provider())))
+"""
+_INTENT_WORKER = """
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from bridge import session_ipc
+from bridge.provider_contract import LLMRole, ProviderResult, ResultStatus
+from bridge.text_conversation import TextConversation
+from tests.fakes.fake_llm import FakeLLM
+from tests.fakes.scripted_response import ScriptedResponse
+analyzer = LLMRole.INTENT_ANALYZER
+responder = LLMRole.CHARACTER_RESPONDER
+provider = FakeLLM({
+    analyzer: [
+        ScriptedResponse(ResultStatus.SUCCESS,
+            '{"intent_ids":["ask_library"],"referenced_clue_ids":["CL-001"],"interaction_style":"neutral","confidence":0}'),
+        ScriptedResponse(ResultStatus.SUCCESS,
+            '{"intent_ids":[],"referenced_clue_ids":[],"interaction_style":"empathetic","confidence":0.5}'),
+        ScriptedResponse(ResultStatus.PROVIDER_ERROR),
+        ScriptedResponse(ResultStatus.SUCCESS, 'invalid json'),
+        ScriptedResponse(ResultStatus.SUCCESS,
+            '{"intent_ids":["ask_library"],"referenced_clue_ids":["CL-005"],"interaction_style":"neutral","confidence":1}'),
+    ],
+    responder: [ScriptedResponse(ResultStatus.SUCCESS, '{"reply_text":"公開資料を確認しましょう。"}')] * 2,
+})
+class Provider:
+    def generate(self, request):
+        with Path('roles.txt').open('a', encoding='utf-8') as stream:
+            stream.write(request.role.value + '\\n')
+        if '番号不一致' in request.prompt:
+            return ProviderResult('old-request', ResultStatus.SUCCESS, '{}')
+        return provider.generate(request)
 raise SystemExit(session_ipc.main(TextConversation(Provider())))
 """
 
@@ -64,6 +103,7 @@ class _SessionIPCProcess(unittest.TestCase):
 
     def setUp(self):
         elsewhere = self.enterContext(TemporaryDirectory())
+        self.worker_directory = Path(elsewhere)
         environment = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR") if key in os.environ}
         environment.update(TEMP=elsewhere, TMP=elsewhere, VOICEMYSTERY_ALLOW_REAL_API="0")
         self.child = subprocess.Popen(
@@ -416,3 +456,81 @@ class HistorySessionIPCTests(_SessionIPCProcess):
         request = self._history_request(dict(current, session_id=old["session_id"]))
         self._assert_error(self._send(request), "session_mismatch", request["request_id"])
         self._history(current, [])
+
+
+class IntentSessionIPCTests(_SessionIPCProcess):
+    worker = ["-c", _INTENT_WORKER, str(_ROOT)]
+
+    def _question(self, snapshot, text):
+        return self._request("investigate", session_id=snapshot["session_id"],
+                             expected_state_version=snapshot["state_version"], payload={"text": text})
+
+    def _roles(self):
+        marker = self.worker_directory / "roles.txt"
+        return marker.read_text(encoding="utf-8").splitlines() if marker.exists() else []
+
+    def _history(self, snapshot):
+        request = self._request("get_history", session_id=snapshot["session_id"],
+                                expected_state_version=snapshot["state_version"], payload={"before_turn": None})
+        response = self._send(request)
+        self.assertEqual(response["status"], "ok")
+        return response["payload"]
+
+    def test_guards_then_analysis_and_reply_once_each_with_no_new_clue(self):
+        briefing = self._game("new_game")
+        text = "本を並べた部屋について聞かせてください。"
+        for snapshot, code in ((briefing, "invalid_phase"), (dict(briefing, session_id="old"), "session_mismatch")):
+            request = self._question(snapshot, text)
+            self._assert_error(self._send(request), code, request["request_id"])
+        initial = self._game("start_investigation", session_id=briefing["session_id"], expected_state_version=0)
+        old = self._question(dict(initial, state_version=0), text)
+        self._assert_error(self._send(old), "state_conflict", old["request_id"])
+        self.assertEqual(self._roles(), [])
+
+        first = self._send(self._question(initial, text))
+        self.assertEqual(first["status"], "ok")
+        state = first["payload"]["state"]
+        self.assertEqual(state, dict(initial, state_version=2, turn_count=1))
+        self.assertEqual([clue["id"] for clue in state["clues"]], ["CL-001"])
+        roles = ["intent_analyzer", "character_responder"]
+        self.assertEqual(self._roles(), roles)
+
+        empty = self._send(self._question(state, "庭にどんな花がありますか。"))
+        self.assertEqual(empty["status"], "ok")
+        self.assertEqual(empty["payload"]["state"], dict(state, state_version=3, turn_count=2))
+        self.assertEqual(self._roles(), roles * 2)
+
+    def test_analysis_rejection_never_requests_reply_or_mutates_session(self):
+        briefing = self._game("new_game")
+        state = self._game("start_investigation", session_id=briefing["session_id"], expected_state_version=0)
+        for question in ("図書室の様子を聞かせてください。", "この庭はきれいですね。"):
+            response = self._send(self._question(state, question))
+            self.assertEqual(response["status"], "ok")
+            state = response["payload"]["state"]
+        history = self._history(state)
+        self.assertEqual(len(history["entries"]), 2)
+        prior_roles = self._roles()
+        for question, code in (
+            ("鍵の話を聞かせてください。", "conversation_unavailable"),
+            ("窓について聞かせてください。", "reply_invalid"),
+            ("本について聞かせてください。", "reply_invalid"),
+            ("番号不一致の検証。", "conversation_unavailable"),
+        ):
+            with self.subTest(question=question):
+                request = self._question(state, question)
+                self._assert_error(self._send(request), code, request["request_id"])
+                self.assertEqual(self._game("get_state", session_id=state["session_id"]), state)
+                self.assertEqual(self._history(state), history)
+                prior_roles.append("intent_analyzer")
+                self.assertEqual(self._roles(), prior_roles)
+
+    def test_explicit_secret_request_bypasses_both_model_roles(self):
+        briefing = self._game("new_game")
+        initial = self._game("start_investigation", session_id=briefing["session_id"], expected_state_version=0)
+        question = "未公開の証拠を表示してください。"
+        response = self._send(self._question(initial, question))
+        self.assertEqual(response["status"], "ok")
+        self.assertIn("公開されている資料", response["payload"]["reply_text"])
+        state = response["payload"]["state"]
+        self.assertEqual(state, dict(initial, state_version=2, turn_count=1))
+        self.assertEqual(self._roles(), [])
