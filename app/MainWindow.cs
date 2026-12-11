@@ -27,6 +27,9 @@ namespace VoiceMystery
         private readonly ScrollViewer scroll;
         private readonly TextBlock status;
         private PublicSession session;
+        private TextBox questionDraft;
+        private Button sendQuestion;
+        private TextBlock draftNotice;
         private Task activeOperation;
         private bool closing;
         private bool readyToClose;
@@ -104,7 +107,12 @@ namespace VoiceMystery
         {
             ResetPage(session.Title, "InvestigationHeading");
             InsertContent(InvestigationColumns(ScenePanel(), EvidencePanel()));
-            InsertContent(DraftPanel());
+            var latestReply = Label("", 19, TextBrush);
+            latestReply.Visibility = Visibility.Collapsed;
+            latestReply.Margin = new Thickness(0, 20, 0, 0);
+            AutomationProperties.SetAutomationId(latestReply, "LatestReply");
+            InsertContent(latestReply);
+            InsertContent(DraftPanel(latestReply));
             AddReturnAction();
         }
 
@@ -250,7 +258,7 @@ namespace VoiceMystery
             return panel;
         }
 
-        private static StackPanel DraftPanel()
+        private StackPanel DraftPanel(TextBlock latestReply)
         {
             var panel = new StackPanel { Margin = new Thickness(0, 22, 0, 0) };
             var heading = Label("質問の下書き", 20, AccentBrush);
@@ -266,6 +274,8 @@ namespace VoiceMystery
             AutomationProperties.SetAutomationId(input, "QuestionDraft");
             AutomationProperties.SetLabeledBy(input, heading);
             panel.Children.Add(input);
+            input.TextChanged += (sender, args) => UpdateDraftControls();
+            questionDraft = input;
 
             var controls = new WrapPanel();
             var send = new Button
@@ -274,12 +284,42 @@ namespace VoiceMystery
                 MinHeight = 40, Padding = new Thickness(18, 4, 18, 4), Margin = new Thickness(0, 0, 12, 0)
             };
             AutomationProperties.SetAutomationId(send, "SendQuestion");
+            send.Click += (sender, args) =>
+            {
+                if (!send.IsEnabled)
+                    return;
+                string question = input.Text;
+                BeginOperation("返信を待っています…", async () =>
+                {
+                    SessionResponse response = await client.InvestigateAsync(session, question);
+                    if (closing)
+                        return;
+                    session = response.State;
+                    latestReply.Text = response.ReplyText;
+                    latestReply.Visibility = Visibility.Visible;
+                    input.Clear();
+                    SetStatus("");
+                });
+            };
+            sendQuestion = send;
             controls.Children.Add(send);
-            var notice = Label("送信は未接続です。", 16, TextBrush);
-            notice.VerticalAlignment = VerticalAlignment.Center;
-            controls.Children.Add(notice);
+            draftNotice = Label("質問は1,000文字以内で入力してください。", 16, StatusBrush);
+            draftNotice.VerticalAlignment = VerticalAlignment.Center;
+            controls.Children.Add(draftNotice);
+            UpdateDraftControls();
             panel.Children.Add(controls);
             return panel;
+        }
+
+        private void UpdateDraftControls()
+        {
+            if (questionDraft == null || sendQuestion == null)
+                return;
+            bool idle = activeOperation == null && !closing;
+            bool withinLimit = SessionClient.TextWithinLimit(questionDraft.Text, 1000);
+            questionDraft.IsReadOnly = !idle;
+            sendQuestion.IsEnabled = idle && withinLimit && !String.IsNullOrWhiteSpace(questionDraft.Text);
+            draftNotice.Visibility = withinLimit ? Visibility.Collapsed : Visibility.Visible;
         }
 
         private void AddReturnAction()
@@ -295,6 +335,9 @@ namespace VoiceMystery
 
         private void ResetPage(string title, string automationId)
         {
+            questionDraft = null;
+            sendQuestion = null;
+            draftNotice = null;
             content.Children.Clear();
             actions.Children.Clear();
             var heading = Label(title, 42, AccentBrush);
@@ -350,12 +393,14 @@ namespace VoiceMystery
             actions.IsEnabled = false;
             SetStatus(message);
             activeOperation = PerformOperationAsync(operation);
+            UpdateDraftControls();
             try { await activeOperation; }
             finally
             {
                 activeOperation = null;
                 if (!closing)
                     actions.IsEnabled = true;
+                UpdateDraftControls();
             }
         }
 
@@ -370,7 +415,9 @@ namespace VoiceMystery
             {
                 if (!closing)
                     SetStatus(error.Code == "scenario_invalid" ? "事件を開始できませんでした。もう一度お試しください。"
-                        : "操作を完了できませんでした。もう一度お試しください。");
+                        : error.Code == "conversation_unavailable" || error.Code == "reply_invalid"
+                            ? "返信を受け取れませんでした。下書きを保持しています。"
+                            : "操作を完了できませんでした。もう一度お試しください。");
             }
             catch (Exception)
             {
@@ -393,6 +440,7 @@ namespace VoiceMystery
 
             closing = true;
             actions.IsEnabled = false;
+            UpdateDraftControls();
             SetStatus("終了しています…");
             Stopwatch timer = Stopwatch.StartNew();
             await Task.Yield();

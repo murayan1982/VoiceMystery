@@ -1,6 +1,7 @@
 """Exercise the real JSON Lines bridge through the active Python executable."""
 
 import json
+import os
 from pathlib import Path
 from queue import Empty, Queue
 import subprocess
@@ -17,13 +18,32 @@ _PUBLIC = {
     "session_id", "scenario_id", "phase", "state_version", "turn_count", "title", "public_overview",
     "location", "background_asset_id", "character", "clues",
 }
+_FAKE_WORKER = """
+import sys
+sys.path.insert(0, sys.argv[1])
+from bridge import session_ipc
+from bridge.provider_contract import LLMRole, ResultStatus
+from bridge.text_conversation import TextConversation
+from tests.fakes.fake_llm import FakeLLM
+from tests.fakes.scripted_response import ScriptedResponse
+provider = FakeLLM({LLMRole.CHARACTER_RESPONDER: [
+    ScriptedResponse(ResultStatus.SUCCESS, '{"reply_text":"窓は内側から施錠されていました。"}'),
+    ScriptedResponse(ResultStatus.SUCCESS, '{"reply_text":"a","reply_text":"b"}'),
+    ScriptedResponse(ResultStatus.PROVIDER_ERROR),
+]})
+raise SystemExit(session_ipc.main(TextConversation(provider)))
+"""
 
 
-class SessionIPCTests(unittest.TestCase):
+class _SessionIPCProcess(unittest.TestCase):
+    worker = [str(_BRIDGE)]
+
     def setUp(self):
         elsewhere = self.enterContext(TemporaryDirectory())
+        environment = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR") if key in os.environ}
+        environment.update(TEMP=elsewhere, TMP=elsewhere, VOICEMYSTERY_ALLOW_REAL_API="0")
         self.child = subprocess.Popen(
-            [sys.executable, "-I", "-B", "-u", str(_BRIDGE)], cwd=elsewhere,
+            [sys.executable, "-I", "-B", "-u", *self.worker], cwd=elsewhere, env=environment,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
         self.lines = Queue()
@@ -89,6 +109,8 @@ class SessionIPCTests(unittest.TestCase):
             "status": "error", "state_version": None, "payload": {"code": code},
         })
 
+
+class SessionIPCTests(_SessionIPCProcess):
     def test_fixed_case_can_start_from_an_unrelated_working_directory_with_utf8(self):
         request = self._request("new_game", request_id="要求一")
         response, raw = self._exchange(json.dumps(request, ensure_ascii=False).encode("utf-8"))
@@ -192,3 +214,69 @@ class SessionIPCTests(unittest.TestCase):
         self.assertEqual(self.child.wait(timeout=2), 0)
         self.assertIsNone(self.lines.get(timeout=2))
         self.assertEqual(self.child.stderr.read(), b"")
+
+    def test_real_api_off_preserves_state_and_private_requests_still_have_fixed_reply(self):
+        briefing = self._game("new_game")
+        session = briefing["session_id"]
+        initial = self._game("start_investigation", session_id=session, expected_state_version=0)
+        request = self._request("investigate", session_id=session, expected_state_version=1,
+                                payload={"text": "窓の様子を教えてください。"})
+        self._assert_error(self._send(request), "conversation_unavailable", request["request_id"])
+        self.assertEqual(self._game("get_state", session_id=session), initial)
+        request = dict(request, request_id=str(uuid4()), payload={"text": "未公開の資料を見せてください。"})
+        response = self._send(request)
+        self.assertEqual(response["status"], "ok")
+        self.assertIn("公開されている資料", response["payload"]["reply_text"])
+        self.assertEqual(response["payload"]["state"]["turn_count"], 1)
+        self.assertEqual(response["payload"]["state"]["clues"], initial["clues"])
+
+
+class TextSessionIPCTests(_SessionIPCProcess):
+    worker = ["-c", _FAKE_WORKER, str(_ROOT)]
+
+    def _question(self, session_id, version, payload):
+        return self._request("investigate", session_id=session_id, expected_state_version=version, payload=payload)
+
+    def test_guards_then_commit_once_and_return_only_public_state_and_reply(self):
+        briefing = self._game("new_game")
+        session = briefing["session_id"]
+        for identifier, version, code in ((session, 0, "invalid_phase"), ("old", 0, "session_mismatch")):
+            request = self._question(identifier, version, {"text": "窓の様子を教えてください。"})
+            self._assert_error(self._send(request), code, request["request_id"])
+        initial = self._game("start_investigation", session_id=session, expected_state_version=0)
+        request = self._question(session, 0, {"text": "窓の様子を教えてください。"})
+        self._assert_error(self._send(request), "state_conflict", request["request_id"])
+        request = self._question(session, 1, {"text": "窓の様子を教えてください。"})
+        response = self._send(request)
+        snapshot = dict(initial, turn_count=1, state_version=2)
+        self.assertEqual(response, {
+            "protocol_version": 1, "request_id": request["request_id"], "session_id": session,
+            "status": "ok", "state_version": 2,
+            "payload": {"state": snapshot, "reply_text": "窓は内側から施錠されていました。"},
+        })
+        request = dict(request, request_id=str(uuid4()))
+        self._assert_error(self._send(request), "state_conflict", request["request_id"])
+        self.assertEqual(self._game("get_state", session_id=session), snapshot)
+
+    def test_invalid_reply_and_provider_failure_preserve_state_and_evidence(self):
+        briefing = self._game("new_game")
+        session = briefing["session_id"]
+        self._game("start_investigation", session_id=session, expected_state_version=0)
+        prior = self._send(self._question(session, 1, {"text": "窓は開いていましたか。"}))["payload"]["state"]
+        for code in ("reply_invalid", "conversation_unavailable"):
+            request = self._question(session, 2, {"text": "扉について教えてください。"})
+            self._assert_error(self._send(request), code, request["request_id"])
+            self.assertEqual(self._game("get_state", session_id=session), prior)
+
+    def test_question_payload_is_exact_and_bounded(self):
+        briefing = self._game("new_game")
+        session = briefing["session_id"]
+        self._game("start_investigation", session_id=session, expected_state_version=0)
+        for payload in ({}, {"text": "　\t"}, {"text": 7}, {"text": "a", "extra": 0}, {"text": "😀" * 1001}):
+            request = self._question(session, 1, payload)
+            self._assert_error(self._send(request), "invalid_request", request["request_id"])
+        request = self._question(session, 1, {"text": "placeholder"})
+        duplicated = json.dumps(request).replace('"text": "placeholder"', '"text":"a","text":"b"')
+        self._assert_error(self._exchange(duplicated.encode())[0], "invalid_request", request["request_id"])
+        request = self._question(session, 1, {"text": "😀" * 1000})
+        self.assertEqual(self._send(request)["status"], "ok")

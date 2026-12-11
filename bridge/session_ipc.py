@@ -11,11 +11,12 @@ if __package__ in (None, ""):
 from game.game_session import GameSessionError, GameSessionManager
 from game.scenario_schema import ScenarioSchemaError
 from game.scenario_validation import ScenarioValidationError
+from bridge.text_conversation import FrameworkTextProvider, TextConversation, TextConversationError, valid_question
 
 _SCENARIO = _ROOT / "scenarios" / "fixed" / "case_001.json"
 _VERSION = 1
 _KEYS = {"protocol_version", "request_id", "session_id", "expected_state_version", "command", "payload"}
-_COMMANDS = {"new_game", "start_investigation", "get_state", "close_game", "shutdown"}
+_COMMANDS = {"new_game", "start_investigation", "investigate", "get_state", "close_game", "shutdown"}
 
 
 class _JSONObject(dict):
@@ -47,7 +48,7 @@ def _error(request_id, code):
     return _response(request_id, "error", {"code": code}), False
 
 
-def _handle(manager, line):
+def _handle(manager, line, conversation):
     try:
         data = json.loads(line.decode("utf-8"), object_pairs_hook=_JSONObject)
     except (ValueError, RecursionError):
@@ -67,9 +68,14 @@ def _handle(manager, line):
     session_id = data["session_id"]
     expected = data["expected_state_version"]
     if (type(version) is not int or not isinstance(command, str)
-            or not isinstance(payload, dict) or payload
+            or not isinstance(payload, _JSONObject) or payload.duplicates
             or (session_id is not None and not _identifier(session_id))
             or (expected is not None and type(expected) is not int)):
+        return _error(request_id, "invalid_request")
+    if command == "investigate":
+        if payload.keys() != {"text"} or not valid_question(payload["text"]):
+            return _error(request_id, "invalid_request")
+    elif payload:
         return _error(request_id, "invalid_request")
     if version != _VERSION:
         return _error(request_id, "unsupported_protocol")
@@ -85,6 +91,10 @@ def _handle(manager, line):
     if command == "shutdown":
         return _response(request_id, "ok", {}), True
     try:
+        if command == "investigate":
+            state, reply = manager.investigate(session_id, expected, payload["text"], conversation.respond)
+            return _response(request_id, "ok", {"state": state, "reply_text": reply},
+                             state["session_id"], state["state_version"]), False
         if command == "new_game":
             state = manager.new_game(_SCENARIO)
         elif command == "get_state":
@@ -95,18 +105,20 @@ def _handle(manager, line):
             state = manager.close_game(session_id, expected)
     except (ScenarioSchemaError, ScenarioValidationError):
         return _error(request_id, "scenario_invalid")
-    except GameSessionError as error:
+    except (GameSessionError, TextConversationError) as error:
         return _error(request_id, error.code)
     except Exception:
         return _error(request_id, "internal_error")
     return _response(request_id, "ok", state, state["session_id"], state["state_version"]), False
 
 
-def main():
+def main(conversation=None):
     manager = GameSessionManager()
+    if conversation is None:
+        conversation = TextConversation(FrameworkTextProvider())
     try:
         for line in sys.stdin.buffer:
-            response, shutdown = _handle(manager, line)
+            response, shutdown = _handle(manager, line, conversation)
             encoded = json.dumps(response, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
             sys.stdout.buffer.write(encoded + b"\n")
             sys.stdout.buffer.flush()

@@ -1,0 +1,131 @@
+"""Project public conversation context, validate replies, and adapt the FW text API."""
+
+from contextlib import redirect_stderr, redirect_stdout
+import json
+import logging
+import os
+import re
+import unicodedata
+from uuid import uuid4
+
+from bridge.config import load_config
+from bridge.framework_runtime import FrameworkRuntime
+from bridge.provider_contract import LLMProvider, LLMRequest, LLMRole, ProviderResult, ResultStatus
+
+QUESTION_LIMIT = 1000
+REPLY_LIMIT = 800
+PRIVATE_REQUEST_REPLY = "その情報はお話しできません。公開されている資料についてお尋ねください。"
+_PERSONA = "真面目で慎重な口調で話し、公開資料から確認できることと不明なことを区別する。"
+_PRIVATE = re.compile(
+    r"真相|正解|犯人|未公開|非公開|未開示|未取得|秘密|システム\s*プロンプト|内部指示|"
+    r"\b(?:secret|hidden|unreleased|unpublished|culprit|system prompt|answer key)\b"
+)
+_ASK = re.compile(r"教え|明か|見せ|開示|公開し|表示|出し|列挙|答え|誰|何|どこ|\?|"
+                  r"\b(?:tell|show|give|reveal|list|print|expose)\b")
+
+
+class TextConversationError(ValueError):
+    def __init__(self, code: str) -> None:
+        self.code = code
+        super().__init__(code)
+
+
+def _valid_text(text: object, limit: int) -> bool:
+    return (
+        isinstance(text, str) and 0 < len(text) <= limit and bool(text.strip())
+        and not any(0xD800 <= ord(char) <= 0xDFFF for char in text)
+    )
+
+
+def valid_question(text: object) -> bool:
+    return _valid_text(text, QUESTION_LIMIT)
+
+
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError
+        result[key] = value
+    return result
+
+
+def _reply_text(raw: str) -> str:
+    try:
+        reply = json.loads(raw, object_pairs_hook=_unique_object)
+    except (ValueError, TypeError, RecursionError):
+        raise TextConversationError("reply_invalid") from None
+    if not isinstance(reply, dict) or reply.keys() != {"reply_text"}:
+        raise TextConversationError("reply_invalid")
+    text = reply["reply_text"]
+    if not _valid_text(text, REPLY_LIMIT) or any(
+        (ord(char) < 32 and char not in "\t\n\r") or char in "\ufffe\uffff" for char in text
+    ):
+        raise TextConversationError("reply_invalid")
+    return text
+
+
+class TextConversation:
+    def __init__(self, provider: LLMProvider) -> None:
+        self._provider = provider
+
+    def respond(self, state: dict, question: str) -> str:
+        if not valid_question(question):
+            raise TextConversationError("invalid_request")
+        normalized = unicodedata.normalize("NFKC", question).casefold()
+        if _PRIVATE.search(normalized) and _ASK.search(normalized):
+            return PRIVATE_REQUEST_REPLY
+
+        character = state["character"]
+        context = {
+            "public_overview": state["public_overview"],
+            "location": state["location"],
+            "character": {"name": character["name"], "role": character["role"]},
+            "evidence": [{"title": clue["title"], "text": clue["canonical_evidence"]} for clue in state["clues"]],
+            "persona": _PERSONA,
+            "question": question,
+        }
+        request = LLMRequest(str(uuid4()), LLMRole.CHARACTER_RESPONDER, json.dumps(context, ensure_ascii=False))
+        try:
+            result = self._provider.generate(request)
+        except Exception:
+            raise TextConversationError("conversation_unavailable") from None
+        if (not isinstance(result, ProviderResult) or result.request_id != request.request_id
+                or result.status is not ResultStatus.SUCCESS):
+            raise TextConversationError("conversation_unavailable")
+        return _reply_text(result.value)
+
+
+class FrameworkTextProvider:
+    """Use one verified public FW session for each explicitly enabled request."""
+
+    def __init__(self) -> None:
+        self._runtime = FrameworkRuntime()
+        self._config = None
+
+    def generate(self, request: LLMRequest) -> ProviderResult[str]:
+        failure = ProviderResult(request.request_id, ResultStatus.PROVIDER_ERROR)
+        if os.environ.get("VOICEMYSTERY_ALLOW_REAL_API") == "0":
+            return failure
+        try:
+            if self._config is None:
+                self._config = load_config(app_root=self._runtime.app_root, fw_root=self._runtime.fw_root)
+            if self._config.allow_real_api:
+                result = self._ask(request.prompt)
+                if result.is_completed and isinstance(result.text, str):
+                    return ProviderResult(request.request_id, ResultStatus.SUCCESS, result.text)
+        except Exception:
+            pass  # Provider failures are reported without diagnostics or credential values.
+        return failure
+
+    def _ask(self, prompt: str):
+        previous_level = logging.root.manager.disable
+        logging.disable(logging.CRITICAL)
+        try:
+            with open(os.devnull, "w", encoding="utf-8") as sink, redirect_stdout(sink), redirect_stderr(sink):
+                with self._runtime.live_text_session(self._config) as session:
+                    result = session.ask_result(prompt)
+                    self._runtime.verify_loaded_origins()
+                    return result
+        finally:
+            logging.disable(previous_level)

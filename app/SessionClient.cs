@@ -77,6 +77,18 @@ namespace VoiceMystery
         }
     }
 
+    internal sealed class SessionResponse
+    {
+        internal readonly PublicSession State;
+        internal readonly string ReplyText;
+
+        internal SessionResponse(PublicSession state, string replyText)
+        {
+            State = state;
+            ReplyText = replyText;
+        }
+    }
+
     internal sealed class SessionConnectionException : Exception
     {
         internal SessionConnectionException() : base("Session connection failed.") { }
@@ -101,6 +113,16 @@ namespace VoiceMystery
 
         internal async Task<PublicSession> SendAsync(string command, PublicSession current)
         {
+            return (await SendRequestAsync(command, current, null)).State;
+        }
+
+        internal Task<SessionResponse> InvestigateAsync(PublicSession current, string text)
+        {
+            return SendRequestAsync("investigate", current, text);
+        }
+
+        private async Task<SessionResponse> SendRequestAsync(string command, PublicSession current, string text)
+        {
             try
             {
                 if (stopping != null)
@@ -111,13 +133,13 @@ namespace VoiceMystery
                 if (process == null && command == "new_game")
                     StartProcess();
                 Require(process != null);
-                PublicSession state = await ExchangeAsync(process, command, current, RequestTimeout);
+                SessionResponse response = await ExchangeAsync(process, command, current, RequestTimeout, text);
                 if (command == "new_game")
                 {
-                    Require(state.Id != lastSessionId);
-                    lastSessionId = state.Id;
+                    Require(response.State.Id != lastSessionId);
+                    lastSessionId = response.State.Id;
                 }
-                return state;
+                return response;
             }
             catch (SessionRejectedException)
             {
@@ -202,16 +224,19 @@ namespace VoiceMystery
             process.BeginErrorReadLine();
         }
 
-        private static async Task<PublicSession> ExchangeAsync(Process child, string command,
-            PublicSession current, int milliseconds)
+        private static async Task<SessionResponse> ExchangeAsync(Process child, string command,
+            PublicSession current, int milliseconds, string text = null)
         {
             string requestId = Guid.NewGuid().ToString();
+            var payload = new Dictionary<string, object>();
+            if (command == "investigate")
+                payload.Add("text", text);
             var request = new Dictionary<string, object>
             {
                 { "protocol_version", 1 }, { "request_id", requestId },
                 { "session_id", current == null ? null : current.Id },
                 { "expected_state_version", current == null || command == "get_state" ? (int?)null : current.Version },
-                { "command", command }, { "payload", new Dictionary<string, object>() }
+                { "command", command }, { "payload", payload }
             };
             byte[] bytes = Utf8.GetBytes(new JavaScriptSerializer().Serialize(request) + "\n");
             Task<string> read = Task.Run(() =>
@@ -239,7 +264,7 @@ namespace VoiceMystery
             task.ContinueWith(failed => GC.KeepAlive(failed.Exception), TaskContinuationOptions.OnlyOnFaulted);
         }
 
-        private static PublicSession ReadResponse(string line, string requestId, string command, PublicSession current)
+        private static SessionResponse ReadResponse(string line, string requestId, string command, PublicSession current)
         {
             Require(line != null);
             XElement root;
@@ -256,7 +281,8 @@ namespace VoiceMystery
             {
                 Require(IsType(outer["session_id"], "null") && IsType(outer["state_version"], "null"));
                 string code = Text(Object(payload, "code")["code"]);
-                Require(ErrorCodes.Contains(code));
+                Require(ErrorCodes.Contains(code) || (command == "investigate"
+                    && (code == "conversation_unavailable" || code == "reply_invalid")));
                 throw new SessionRejectedException(code);
             }
             Require(status == "ok");
@@ -267,6 +293,14 @@ namespace VoiceMystery
                 return null;
             }
 
+            string replyText = null;
+            if (command == "investigate")
+            {
+                var investigation = Object(payload, "state", "reply_text");
+                replyText = Text(investigation["reply_text"]);
+                Require(!String.IsNullOrWhiteSpace(replyText) && TextWithinLimit(replyText, 800));
+                payload = investigation["state"];
+            }
             var state = Object(payload, "session_id", "scenario_id", "phase", "state_version", "turn_count",
                 "title", "public_overview", "location", "background_asset_id", "character", "clues");
             var character = Object(state["character"], "id", "name", "role", "portrait_asset_id");
@@ -304,8 +338,26 @@ namespace VoiceMystery
                 clues.Add(new PublicClue(Text(clue["title"]), Text(clue["canonical_evidence"])));
             }
             Require(phase == "INVESTIGATING" || clues.Count == 0);
-            return new PublicSession(id, version, phase, Text(state["title"]), Text(state["public_overview"]),
+            var snapshot = new PublicSession(id, version, phase, Text(state["title"]), Text(state["public_overview"]),
                 Text(state["location"]), backgroundAssetId, publicCharacter, clues.AsReadOnly());
+            return new SessionResponse(snapshot, replyText);
+        }
+
+        internal static bool TextWithinLimit(string text, int limit)
+        {
+            int count = 0;
+            for (int index = 0; index < text.Length; index++)
+            {
+                if (++count > limit)
+                    return false;
+                if (Char.IsSurrogate(text[index]))
+                {
+                    if (!Char.IsSurrogatePair(text, index))
+                        return false;
+                    index++;
+                }
+            }
+            return true;
         }
 
         private static Dictionary<string, XElement> Object(XElement element, params string[] keys)

@@ -1,6 +1,6 @@
 """Own one in-memory game session and project its public state."""
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from hashlib import sha256
 import json
@@ -44,7 +44,7 @@ class _Session:
     phase: _Phase = "BRIEFING"
     state_version: int = 0
     turn_count: int = 0
-    conversation_history: tuple[_FrozenValue, ...] = ()
+    conversation_history: tuple[tuple[str, str], ...] = ()
     deduction_result: None = None
 
 
@@ -130,6 +130,24 @@ class GameSessionManager:
     def get_state(self, session_id: str) -> dict[str, JsonValue]:
         """Return a fresh public snapshot of the active session."""
         return _public_state(self._require_session(session_id))
+
+    def investigate(
+        self, session_id: str, expected_state_version: int, question: str,
+        respond: Callable[[dict[str, JsonValue], str], str],
+    ) -> tuple[dict[str, JsonValue], str]:
+        """Commit one question and validated reply against the original session version."""
+        current = self._require_transition(session_id, expected_state_version, ("INVESTIGATING",))
+        reply = respond(_public_state(current), question)
+        current = self._require_transition(session_id, expected_state_version, ("INVESTIGATING",))
+        session = replace(
+            current,
+            state_version=current.state_version + 1,
+            turn_count=current.turn_count + 1,
+            conversation_history=(*current.conversation_history, (question, reply)),
+        )
+        snapshot = _public_state(session)
+        self._session = session
+        return snapshot, reply
 
     def close_game(self, session_id: str, expected_state_version: int) -> dict[str, JsonValue]:
         """Return a final confirmation and invalidate the session identifier."""
