@@ -233,15 +233,49 @@ namespace VoiceMystery
                 SessionResponse result = await client.ResolveDeductionAsync(session, evaluation.ProposalId, true);
                 session = result.State;
                 if (!closing)
-                {
-                    ResetPage("推理の得点", "DeductionScoreHeading");
-                    AddText(result.Score.Value + " / 100 点", "DeductionScore");
-                    AddReturnAction();
-                }
+                    ShowEnding(result);
             }), true);
             AddAction("入力に戻る", "CancelDeduction", () => CancelDeduction(evaluation.ProposalId, false), false);
             AddAction("調査に戻る", "ResumeFromEvaluation", () => CancelDeduction(evaluation.ProposalId, true), false);
             AddReturnAction();
+        }
+
+        private void ShowEnding(SessionResponse result)
+        {
+            EndingDetails ending = result.Ending;
+            ResetPage(ending.Title, "EndingHeading");
+            AddText(result.Score.Value + " / 100 点", "DeductionScore");
+            AddText(ending.Text, "EndingText");
+            for (int i = 0; i < DeductionLabels.Length; i++)
+            {
+                EndingItem item = ending.Items[i];
+                string id = "Ending" + DeductionFieldIds[i];
+                AddText(DeductionLabels[i] + "　" + (item.Correct ? "正解" : "不正解"), id + "Verdict");
+                AddText("真相　" + item.TruthLabel, id + "Truth");
+                foreach (EndingEvidence evidence in item.Evidence)
+                    AddText("根拠（" + (evidence.Acquired ? "取得済み" : "未取得") + "）　" + evidence.Title
+                        + "\n" + evidence.Text, id + "Evidence");
+            }
+            AddText("真相の要約", "EndingSummaryHeading");
+            AddText(ending.TruthSummary, "EndingSummary");
+            AddText("未取得の必須証拠", "EndingMissingHeading");
+            if (ending.Missing.Count == 0)
+                AddText("未取得の必須証拠はありません", "EndingMissingEmpty");
+            foreach (EndingEvidence evidence in ending.Missing)
+                AddText(evidence.Title + "\n" + evidence.Text, "EndingMissingClue");
+            AddReturnAction();
+            AddAction("もう一度遊ぶ", "ReplayEnding", () => BeginOperation("事件を準備しています…", async () =>
+            {
+                await client.SendAsync("close_game", session);
+                session = null;
+                if (closing)
+                    return;
+                ShowTitle();
+                SetStatus("事件を準備しています…");
+                session = await client.SendAsync("new_game", null);
+                if (!closing)
+                    ShowBriefing();
+            }), true);
         }
 
         private void CancelDeduction(string proposalId, bool resumeInvestigation)

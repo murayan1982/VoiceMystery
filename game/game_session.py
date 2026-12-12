@@ -143,6 +143,33 @@ def _intent_vocabulary(session: _Session) -> tuple[dict[str, str], ...]:
     )
 
 
+def _ending_details(session: _Session, result: _DeductionResult) -> dict[str, JsonValue]:
+    scenario = session.scenario
+    truth = scenario["truth"]
+    acquired = session.clue_state.discovered_clue_ids
+    evidence = {
+        clue["id"]: {
+            "id": clue["id"], "title": clue["title"], "text": clue["canonical_evidence"],
+            "acquired": clue["id"] in acquired,
+        } for clue in scenario["clues"]
+    }
+    ending = scenario["endings"][result.outcome]
+    return {
+        "outcome": result.outcome, "title": ending["title"], "text": ending["text"],
+        "items": {
+            field: {
+                "correct": correct,
+                "truth_label": next(item["label"] for item in scenario["deduction_vocabulary"][field]
+                                    if item["id"] == truth[f"{field}_id"]),
+                "evidence": [evidence[clue_id] for clue_id in scenario["deduction_rules"][field]["evidence_clue_ids"]],
+            } for field, correct in zip(DEDUCTION_FIELDS, result.correct)
+        },
+        "truth_summary": truth["summary"],
+        "missing_required_clues": [evidence[clue["id"]] for clue in scenario["clues"]
+                                   if clue["required"] and clue["id"] not in acquired],
+    }
+
+
 class GameSessionManager:
     """Manage a single active session for a caller that serializes operations."""
 
@@ -215,7 +242,7 @@ class GameSessionManager:
         result = _DeductionResult(correct, score, outcome)
         session = replace(current, phase="RESULT", state_version=current.state_version + 1,
                           pending_deduction=None, deduction_result=result)
-        payload = {"state": _public_state(session), "score": result.score}
+        payload = {"state": _public_state(session), "score": result.score, "ending": _ending_details(session, result)}
         commit = _CommittedProposal(request_id, proposal_id, expected_state_version, json.dumps(payload))
         self._session = replace(session, last_deduction_commit=commit)
         return payload

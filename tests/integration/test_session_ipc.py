@@ -808,8 +808,16 @@ from bridge.text_conversation import TextConversation
 
 class Provider:
     def generate(self, request):
-        assert request.role is LLMRole.DEDUCTION_ANALYZER
         context = json.loads(request.prompt)
+        if request.role is LLMRole.INTENT_ANALYZER:
+            return ProviderResult(request.request_id, ResultStatus.SUCCESS, json.dumps(dict(
+                intent_ids=[context['question']], referenced_clue_ids=[], interaction_style='neutral', confidence=1,
+            )))
+        if request.role is LLMRole.CHARACTER_RESPONDER:
+            return ProviderResult(request.request_id, ResultStatus.SUCCESS, json.dumps(dict(
+                reply_text='資料を確認しました。', used_fact_ids=[], used_testimony_ids=[], expression='normal',
+            )))
+        assert request.role is LLMRole.DEDUCTION_ANALYZER
         assert set(context) == {'answers', 'vocabulary'}
         assert all(set(item) == {'id', 'label', 'aliases'}
                    for items in context['vocabulary'].values() for item in items)
@@ -885,7 +893,23 @@ class DeductionIPCTests(_SessionIPCProcess):
                 result = self._send(commit)
                 expected = dict(before, phase="RESULT", state_version=4)
                 self.assertEqual(result["status"], "ok")
-                self.assertEqual(result["payload"], {"state": expected, "score": 25 * mask.bit_count()})
+                score = 25 * mask.bit_count()
+                outcome = "complete" if score == 100 else "partial" if score >= 50 else "unresolved"
+                payload = result["payload"]
+                self.assertEqual(set(payload), {"state", "score", "ending"})
+                self.assertEqual((payload["state"], payload["score"]), (expected, score))
+                ending = payload["ending"]
+                self.assertEqual(ending["outcome"], outcome)
+                for key in ("title", "text"):
+                    self.assertEqual(ending[key], case["endings"][outcome][key])
+                self.assertEqual(ending["truth_summary"], case["truth"]["summary"])
+                self.assertEqual(tuple(ending["items"]), self.fields)
+                for index, field in enumerate(self.fields):
+                    item = ending["items"][field]
+                    truth = next(choice["label"] for choice in case["deduction_vocabulary"][field]
+                                 if choice["id"] == case["truth"][field + "_id"])
+                    self.assertIs(item["correct"], bool(mask & (1 << index)))
+                    self.assertEqual(item["truth_label"], truth)
                 self.assertEqual(self._send(commit), result)
                 self.assertEqual(self._state(before), expected)
 
@@ -912,6 +936,42 @@ class DeductionIPCTests(_SessionIPCProcess):
         self.assertEqual(self._state(before), finished)
         closed = self._send(self._at("close_game", finished))
         self.assertEqual(closed["payload"]["phase"], "CLOSED")
+        self.assertFalse((self.worker_directory / "deduction_calls.txt").exists())
+
+    def test_ending_evidence_acquisition_and_replay_session_isolation(self):
+        for intents in (("ask_key",), ("ask_key", "ask_alibi", "ask_sale", "ask_library")):
+            with self.subTest(intents=intents):
+                initial = self._game("new_game")
+                state = self._game("start_investigation", session_id=initial["session_id"], expected_state_version=0)
+                for intent in intents:
+                    state = self._investigate(self._at("investigate", state, {"text": intent}))["payload"]["state"]
+                acquired = {clue["id"] for clue in state["clues"]}
+                deduction = self._send(self._at("start_deduction", state))["payload"]
+                candidate = self._evaluate(deduction, dict.fromkeys(self.fields, ""))
+                self.assertEqual(set(self._state(candidate["state"])), _PUBLIC)
+                commit = self._resolve("commit_deduction", candidate)
+                response = self._send(commit)
+                self.assertEqual(response["status"], "ok")
+                ending = response["payload"]["ending"]
+                case = json.loads((_ROOT / "scenarios" / "fixed" / "case_001.json").read_text(encoding="utf-8"))
+                evidence = {clue["id"]: dict(id=clue["id"], title=clue["title"], text=clue["canonical_evidence"],
+                                             acquired=clue["id"] in acquired) for clue in case["clues"]}
+                for field, item in ending["items"].items():
+                    self.assertEqual(item["evidence"], [evidence[clue_id]
+                        for clue_id in case["deduction_rules"][field]["evidence_clue_ids"]])
+                missing = [evidence[clue["id"]] for clue in case["clues"] if clue["required"] and clue["id"] not in acquired]
+                self.assertEqual(ending["missing_required_clues"], missing)
+                self.assertEqual([item["id"] for item in missing], ["CL-003", "CL-004", "CL-005"] if len(intents) == 1 else [])
+                self.assertEqual(self._send(commit), response)
+                self.assertEqual(self._send(self._at("close_game", response["payload"]["state"]))["status"], "ok")
+                fresh = self._game("new_game")
+                self.assertNotEqual(fresh["session_id"], initial["session_id"])
+                self.assertEqual((fresh["turn_count"], fresh["state_version"], fresh["clues"]), (0, 0, []))
+                restarted = self._game("start_investigation", session_id=fresh["session_id"], expected_state_version=0)
+                self.assertEqual([clue["id"] for clue in restarted["clues"]], ["CL-001"])
+                history = self._send(self._at("get_history", restarted, {"before_turn": None}))
+                self.assertEqual(history["payload"], {"entries": [], "next_before_turn": None})
+                self._assert_error(self._send(commit), "session_mismatch", commit["request_id"])
 
     def test_ambiguous_cancellation_revision_and_old_candidate_rejection(self):
         before = self._start()

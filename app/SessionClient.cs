@@ -105,6 +105,50 @@ namespace VoiceMystery
         }
     }
 
+    internal sealed class EndingEvidence
+    {
+        internal readonly string Title, Text;
+        internal readonly bool Acquired;
+
+        internal EndingEvidence(string title, string text, bool acquired)
+        {
+            Title = title;
+            Text = text;
+            Acquired = acquired;
+        }
+    }
+
+    internal sealed class EndingItem
+    {
+        internal readonly bool Correct;
+        internal readonly string TruthLabel;
+        internal readonly IList<EndingEvidence> Evidence;
+
+        internal EndingItem(bool correct, string truthLabel, IList<EndingEvidence> evidence)
+        {
+            Correct = correct;
+            TruthLabel = truthLabel;
+            Evidence = evidence;
+        }
+    }
+
+    internal sealed class EndingDetails
+    {
+        internal readonly string Title, Text, TruthSummary;
+        internal readonly IList<EndingItem> Items;
+        internal readonly IList<EndingEvidence> Missing;
+
+        internal EndingDetails(string title, string text, string truthSummary,
+            IList<EndingItem> items, IList<EndingEvidence> missing)
+        {
+            Title = title;
+            Text = text;
+            TruthSummary = truthSummary;
+            Items = items;
+            Missing = missing;
+        }
+    }
+
     internal sealed class SessionResponse
     {
         internal readonly PublicSession State;
@@ -113,9 +157,10 @@ namespace VoiceMystery
         internal readonly string ProposalId;
         internal readonly string[] Interpretation;
         internal readonly int? Score;
+        internal readonly EndingDetails Ending;
 
         internal SessionResponse(PublicSession state, string replyText, HistoryPage history = null,
-            string proposalId = null, string[] interpretation = null, int? score = null)
+            string proposalId = null, string[] interpretation = null, int? score = null, EndingDetails ending = null)
         {
             State = state;
             ReplyText = replyText;
@@ -123,6 +168,7 @@ namespace VoiceMystery
             ProposalId = proposalId;
             Interpretation = interpretation;
             Score = score;
+            Ending = ending;
         }
     }
 
@@ -377,6 +423,7 @@ namespace VoiceMystery
             string deductionProposal = null;
             string[] interpretation = null;
             int? score = null;
+            EndingDetails ending = null;
             if (command == "evaluate_deduction")
             {
                 var evaluation = Object(payload, "state", "proposal_id", "interpretation");
@@ -399,10 +446,11 @@ namespace VoiceMystery
             }
             else if (command == "commit_deduction")
             {
-                var result = Object(payload, "state", "score");
+                var result = Object(payload, "state", "score", "ending");
                 int points = Number(result["score"]);
                 Require(points >= 0 && points <= 100 && points % 25 == 0);
                 score = points;
+                ending = ReadEnding(result["ending"], points);
                 payload = result["state"];
             }
 
@@ -481,7 +529,58 @@ namespace VoiceMystery
             var snapshot = new PublicSession(id, version, turnCount, phase, Text(state["title"]), Text(state["public_overview"]),
                 Text(state["location"]), backgroundAssetId, publicCharacter, clues.AsReadOnly());
             return new SessionResponse(snapshot, replyText, proposalId: deductionProposal,
-                interpretation: interpretation, score: score);
+                interpretation: interpretation, score: score, ending: ending);
+        }
+
+        private static EndingDetails ReadEnding(XElement payload, int score)
+        {
+            var ending = Object(payload, "outcome", "title", "text", "items", "truth_summary", "missing_required_clues");
+            Require(Text(ending["outcome"]) == (score == 100 ? "complete" : score >= 50 ? "partial" : "unresolved"));
+            var items = Object(ending["items"], DeductionKeys);
+            var results = new List<EndingItem>();
+            int correctCount = 0;
+            foreach (string key in DeductionKeys)
+            {
+                var item = Object(items[key], "correct", "truth_label", "evidence");
+                bool correct = ReadBoolean(item["correct"]);
+                if (correct)
+                    correctCount++;
+                var evidence = ReadEndingEvidence(item["evidence"], false);
+                Require(evidence.Count > 0);
+                results.Add(new EndingItem(correct, EndingText(item["truth_label"], 100), evidence));
+            }
+            Require(correctCount * 25 == score);
+            return new EndingDetails(EndingText(ending["title"], 100), EndingText(ending["text"], 1200),
+                EndingText(ending["truth_summary"], 1200), results.AsReadOnly(),
+                ReadEndingEvidence(ending["missing_required_clues"], true));
+        }
+
+        private static IList<EndingEvidence> ReadEndingEvidence(XElement value, bool missingOnly)
+        {
+            Require(IsType(value, "array"));
+            var evidence = new List<EndingEvidence>();
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            foreach (XElement element in value.Elements())
+            {
+                var item = Object(element, "id", "title", "text", "acquired");
+                bool acquired = ReadBoolean(item["acquired"]);
+                Require(evidence.Count < 5 && ids.Add(EndingText(item["id"], 6)) && (!missingOnly || !acquired));
+                evidence.Add(new EndingEvidence(EndingText(item["title"], 100), EndingText(item["text"], 1000), acquired));
+            }
+            return evidence.AsReadOnly();
+        }
+
+        private static string EndingText(XElement value, int limit)
+        {
+            string text = Text(value);
+            Require(!String.IsNullOrWhiteSpace(text) && TextWithinLimit(text, limit));
+            return text;
+        }
+
+        private static bool ReadBoolean(XElement value)
+        {
+            Require(IsType(value, "boolean") && (value.Value == "true" || value.Value == "false"));
+            return value.Value == "true";
         }
 
         private static HistoryPage ReadHistoryPage(XElement payload, int turnCount, int? beforeTurn)
