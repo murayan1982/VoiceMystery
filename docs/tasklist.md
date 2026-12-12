@@ -119,9 +119,9 @@ Phase 4完了証跡。固定事件・テキスト版のゲートをWindows実機
 
 | ID | タスク | 依存 | 完了条件 | 主担当機能要件 | 状態 |
 |---|---|---|---|---|---|
-| VM-5a | DesktopMina音声処理移植 | P4 | 音声基盤接続 | — | READY / NOT_AUTHORIZED |
-| VM-5b | マイク入力・STT | 5a | 文字起こし | F029, F030 | NOT_STARTED |
-| VM-5c | TTS・音声再生 | 5a | 再生・停止 | F031, F032 | NOT_STARTED |
+| VM-5a | DesktopMina音声処理移植 | P4 | 音声基盤接続 | — | ACCEPTED |
+| VM-5b | マイク入力・STT | 5a | 文字起こし | F029, F030 | READY / NOT_AUTHORIZED |
+| VM-5c | TTS・音声再生 | 5a | 再生・停止 | F031, F032 | READY / NOT_AUTHORIZED |
 | VM-5d | Push-to-talk | 5b,5c | 手動音声会話 | F033 | NOT_STARTED |
 | VM-5e | ハンズフリー | 5d | 自動ターン | F034 | NOT_STARTED |
 | VM-5f | 音声割り込み | 5e | ヘッドホン割り込み | F035 | NOT_STARTED |
@@ -131,6 +131,8 @@ Phase 4完了証跡。固定事件・テキスト版のゲートをWindows実機
 | VM-5j | 入力切替・履歴再生 | 5d,5i | 切替・履歴再生 | F036, F038 | NOT_STARTED |
 | VM-5k | 音声設定・異常系復旧 | 5g,5j | 異常から復旧 | F037, F053, F054 | NOT_STARTED |
 | VM-5l | v0.2.0実機検証 | 5a,5b,5c,5d,5e,5f,5g,5h,5i,5j,5k | 実機・回帰合格 | F027 | NOT_STARTED |
+
+VM-5a受入証跡。DesktopMina v5.0.0の55349f77bb3a9e9ef884e7bf597866ba4d74bb88を参照し、16 kHz・16 bit・モノラルPCM WAV、30秒上限、音声要求の照合と取消、一時WAVの管理を実装した。ソースの直接コピーはない。Fake STT/TTSとFWのガード付きモックで結果分類、旧要求の排除、プロバイダー終了後の一時WAV削除を確認した。実API無効で独立レビューのPython全260件、`compileall`、`git diff --check`が合格し、Windows WPFビルドは実行報告で合格した。録音・STT接続はVM-5b、TTS・再生接続はVM-5cで扱う。実API送信は未実施。
 
 ## Phase 6: AIシナリオ自動生成（v1.0.0）
 
@@ -180,7 +182,7 @@ Phase 4完了証跡。固定事件・テキスト版のゲートをWindows実機
 | VM-8i | 開発完了記録 | 8h | 全タスク受入・記録完了 | — | NOT_STARTED |
 
 ## 集計
-承認済みタスク39/83、実装済み機能要件0/57。累計タスク数は準備21、v0.1.0 39、v0.2.0 51、v1.0.0 83。要件IDはVM-Fの省略表記。主担当は追跡用の暫定割当で、受入時は横断的に検証する。
+承認済みタスク40/83、実装済み機能要件0/57。累計タスク数は準備21、v0.1.0 39、v0.2.0 51、v1.0.0 83。要件IDはVM-Fの省略表記。主担当は追跡用の暫定割当で、受入時は横断的に検証する。
 
 ## 非機能要件の主な検証担当
 N001: 3d/4j/6i/7d、N002: 2c/2f/7i/8d、N003: 1e/1f/4j、N004: 4i/5k/7g、N005: 4i/5g/7f、N006: 2g/4j/7k、N007: 1d/6j/7k、N008: 8b/8c/8g、N009: 5b/5k/7i、N010: 2f/6h/7g、N011: 4j/5l/7k、N012: 4d/4e/6g/7c/7i。
