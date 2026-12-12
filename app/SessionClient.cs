@@ -216,6 +216,14 @@ namespace VoiceMystery
                 new Dictionary<string, object> { { "proposal_id", proposal.ProposalId } });
         }
 
+        internal async Task<string> TranscribeAsync(PublicSession current, byte[] wav, Task cancellation)
+        {
+            SessionResponse result = await GenerateAsync("transcribe", current,
+                new Dictionary<string, object> { { "wav_base64", Convert.ToBase64String(wav) } },
+                cancellation, () => { });
+            return result == null ? null : result.ReplyText;
+        }
+
         internal async Task<HistoryPage> GetHistoryAsync(PublicSession current, int? beforeTurn)
         {
             var payload = new Dictionary<string, object> { { "before_turn", beforeTurn } };
@@ -243,7 +251,8 @@ namespace VoiceMystery
             try
             {
                 string requestId = Guid.NewGuid().ToString();
-                Task<SessionResponse> pending = ExchangeAsync(transport, command, current, RequestTimeout, payload, requestId);
+                int timeout = command == "transcribe" ? 50000 : RequestTimeout;
+                Task<SessionResponse> pending = ExchangeAsync(transport, command, current, timeout, payload, requestId);
                 try
                 {
                     if (await Task.WhenAny(pending, cancellation) == pending && !cancellation.IsCompleted)
@@ -267,6 +276,8 @@ namespace VoiceMystery
                     }
 
                     SessionResponse candidate = await pending;
+                    if (command == "transcribe")
+                        return null;
                     Require(!cancelled);
                     var proposal = new Dictionary<string, object> { { "proposal_id", candidate.ProposalId } };
                     if (command == "investigate")
@@ -604,7 +615,9 @@ namespace VoiceMystery
                 string code = Text(Object(payload, "code")["code"]);
                 Require(ErrorCodes.Contains(code) || (command == "investigate"
                     && (code == "conversation_unavailable" || code == "reply_invalid"))
-                    || (command == "evaluate_deduction" && (code == "deduction_unavailable" || code == "deduction_invalid")));
+                    || (command == "evaluate_deduction" && (code == "deduction_unavailable" || code == "deduction_invalid"))
+                    || (command == "transcribe" && (code == "invalid_audio" || code == "stt_unavailable"
+                        || code == "stt_failed" || code == "stt_timeout")));
                 throw new SessionRejectedException(code);
             }
             if (command == "investigate")
@@ -629,6 +642,14 @@ namespace VoiceMystery
                     && Number(outer["state_version"]) == current.Version);
                 Object(payload);
                 return null;
+            }
+            if (command == "transcribe")
+            {
+                Require(current != null && current.Phase == "INVESTIGATING"
+                    && Text(outer["session_id"]) == current.Id && Number(outer["state_version"]) == current.Version);
+                string transcript = Text(Object(payload, "transcript")["transcript"]);
+                Require(!String.IsNullOrWhiteSpace(transcript) && TextWithinLimit(transcript, 1000));
+                return new SessionResponse(null, transcript);
             }
             if (command == "get_history")
             {

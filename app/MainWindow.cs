@@ -10,6 +10,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 
 namespace VoiceMystery
 {
@@ -39,6 +40,15 @@ namespace VoiceMystery
         private string latestInvestigationReply;
         private TextBox questionDraft;
         private Button sendQuestion;
+        private Button startRecording, stopRecording, cancelRecording;
+        private readonly RecordingCapture recording = new RecordingCapture(new WinMmWaveInput());
+        private readonly DispatcherTimer recordingTimer = new DispatcherTimer
+        {
+            Interval = TimeSpan.FromMilliseconds(RecordingCapture.ReleaseIntervalMilliseconds)
+        };
+        private TextBlock recordingNotice;
+        private readonly Stopwatch recordingElapsed = new Stopwatch();
+        private TaskCompletionSource<bool> sttCancellation;
         private TextBlock draftNotice;
         private HistoryView historyView;
         private Task activeOperation;
@@ -99,6 +109,17 @@ namespace VoiceMystery
             pageHost.Children.Add(scroll);
             layout.Children.Add(pageHost);
             Content = layout;
+            recordingTimer.Tick += (sender, args) =>
+            {
+                if (recording.IsReleasing)
+                {
+                    recording.RetryRelease();
+                    RefreshRecordingControls();
+                }
+                else if (recording.IsRecording && (recording.BufferCompleted
+                    || recordingElapsed.Elapsed >= TimeSpan.FromSeconds(WaveRecording.LimitSeconds)))
+                    FinishRecording();
+            };
             Closing += OnClosing;
             UpdateDiagnostics();
             ShowTitle();
@@ -397,7 +418,7 @@ namespace VoiceMystery
 
         private void CloseHistory()
         {
-            if (activeOperation != null || closing)
+            if (activeOperation != null || closing || recording.IsRecording)
                 return;
             RemoveHistory();
             SetStatus("");
@@ -610,11 +631,20 @@ namespace VoiceMystery
             };
             sendQuestion = send;
             controls.Children.Add(send);
+            startRecording = CreateAction("録音開始", "StartRecording", StartRecording, false);
+            stopRecording = CreateAction("停止して文字起こし", "StopRecording", FinishRecording, false);
+            cancelRecording = CreateAction("取消", "CancelRecording", CancelRecording, false);
+            controls.Children.Add(startRecording);
+            controls.Children.Add(stopRecording);
+            controls.Children.Add(cancelRecording);
             draftNotice = Label("質問は1,000文字以内で入力してください。", 16, StatusBrush);
             draftNotice.VerticalAlignment = VerticalAlignment.Center;
             controls.Children.Add(draftNotice);
-            UpdateDraftControls();
             panel.Children.Add(controls);
+            recordingNotice = Label("", 16, StatusBrush);
+            AutomationProperties.SetAutomationId(recordingNotice, "RecordingCleanupStatus");
+            panel.Children.Add(recordingNotice);
+            UpdateDraftControls();
             return panel;
         }
 
@@ -622,11 +652,133 @@ namespace VoiceMystery
         {
             if (questionDraft == null || sendQuestion == null)
                 return;
-            bool idle = activeOperation == null && !closing && historyView == null;
+            bool idle = activeOperation == null && !closing && historyView == null && !recording.IsRecording;
+            if (startRecording != null)
+            {
+                startRecording.IsEnabled = idle && sttCancellation == null && recording.CanStart;
+                stopRecording.IsEnabled = !closing && recording.IsRecording;
+                cancelRecording.IsEnabled = !closing && (recording.IsRecording
+                    || (sttCancellation != null && !sttCancellation.Task.IsCompleted));
+            }
+            if (recordingNotice != null)
+            {
+                recordingNotice.Text = recording.ReleaseFailed
+                    ? "マイクを解放できませんでした。この起動中は録音を再開できません。"
+                    : recording.IsReleasing ? "マイクを解放しています。録音の再開をお待ちください。" : "";
+                recordingNotice.Visibility = recordingNotice.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            }
             bool withinLimit = SessionClient.TextWithinLimit(questionDraft.Text, 1000);
             questionDraft.IsReadOnly = !idle;
             sendQuestion.IsEnabled = idle && withinLimit && !String.IsNullOrWhiteSpace(questionDraft.Text);
             draftNotice.Visibility = withinLimit ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        private void SetRecordingStatus(string message)
+        {
+            SetStatus(recording.CanStart ? message + "もう一度録音できます。" : message);
+        }
+
+        private void StartRecording()
+        {
+            if (!startRecording.IsEnabled || closing || !recording.CanStart)
+                return;
+            try
+            {
+                recording.Start();
+                recordingElapsed.Restart();
+                recordingTimer.Start();
+                actions.IsEnabled = false;
+                SetStatus("録音中です。停止または取消ができます。");
+            }
+            catch (InvalidOperationException)
+            {
+                SetRecordingStatus("マイクを使用できませんでした。");
+            }
+            RefreshRecordingControls();
+        }
+
+        private void RefreshRecordingControls()
+        {
+            if (recording.IsRecording || recording.IsReleasing)
+                recordingTimer.Start();
+            else
+                recordingTimer.Stop();
+            UpdateDraftControls();
+        }
+
+        private void CancelRecording()
+        {
+            if (recording.Cancel())
+            {
+                recordingElapsed.Stop();
+                actions.IsEnabled = !closing;
+                SetRecordingStatus("録音を取り消しました。");
+            }
+            if (sttCancellation != null)
+                sttCancellation.TrySetResult(true);
+            RefreshRecordingControls();
+        }
+
+        private void FinishRecording()
+        {
+            // Both the button and the limit run on the dispatcher and consume the same capture.
+            if (!recording.IsRecording)
+                return;
+            byte[] wav = null;
+            try
+            {
+                wav = recording.Finish();
+            }
+            catch (InvalidOperationException)
+            {
+                SetRecordingStatus("録音を取得できませんでした。");
+            }
+            finally
+            {
+                recordingElapsed.Stop();
+                RefreshRecordingControls();
+            }
+            if (wav == null)
+            {
+                if (String.IsNullOrEmpty(status.Text) || status.Text.StartsWith("録音中", StringComparison.Ordinal))
+                    SetRecordingStatus("録音データがありません。");
+                actions.IsEnabled = !closing;
+                UpdateDraftControls();
+                return;
+            }
+
+            PublicSession owner = session;
+            TextBox draft = questionDraft;
+            var cancellation = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            sttCancellation = cancellation;
+            BeginOperation("文字起こし中です…", async () =>
+            {
+                try
+                {
+                    string text = cancellation.Task.IsCompleted
+                        ? null : await client.TranscribeAsync(owner, wav, cancellation.Task);
+                    if (closing || !ReferenceEquals(session, owner) || !ReferenceEquals(questionDraft, draft))
+                        return;
+                    if (cancellation.Task.IsCompleted || String.IsNullOrWhiteSpace(text))
+                    {
+                        SetRecordingStatus("文字起こしを取り消しました。");
+                        return;
+                    }
+                    draft.Text += (draft.Text.Length == 0 ? "" : Environment.NewLine) + text;
+                    SetStatus("下書きに追記しました。内容を確認して送信できます。");
+                }
+                catch (SessionRejectedException error)
+                {
+                    if (!closing)
+                        SetRecordingStatus(error.Code == "stt_timeout"
+                            ? "文字起こしがタイムアウトしました。"
+                            : "文字起こしを取得できませんでした。");
+                }
+                finally
+                {
+                    sttCancellation = null;
+                }
+            });
         }
 
         private void AddReturnAction()
@@ -734,7 +886,7 @@ namespace VoiceMystery
 
         private async void BeginOperation(string message, Func<Task> operation)
         {
-            if (closing || activeOperation != null)
+            if (closing || activeOperation != null || recording.IsRecording)
                 return;
             actions.IsEnabled = false;
             SetStatus(message);
@@ -793,6 +945,7 @@ namespace VoiceMystery
                 return;
 
             closing = true;
+            CancelRecording();
             UpdateDiagnostics();
             if (generationCancellation != null)
                 generationCancellation.TrySetResult(true);
@@ -806,6 +959,8 @@ namespace VoiceMystery
             await Task.Yield();
             try
             {
+                while (recording.IsReleasing)
+                    await Task.Delay(RecordingCapture.ReleaseIntervalMilliseconds);
                 Task pending = activeOperation;
                 int remaining = Math.Max(0, 2000 - (int)timer.ElapsedMilliseconds);
                 if (pending != null)

@@ -1,5 +1,6 @@
 """Serve the local game session over UTF-8 JSON Lines."""
 
+import base64
 from dataclasses import dataclass, field
 import json
 import os
@@ -19,13 +20,20 @@ from game.scenario_validation import ScenarioValidationError
 from bridge.deduction_analysis import DeductionAnalysisError, valid_answers
 from bridge.text_conversation import FrameworkTextProvider, TextConversation, TextConversationError, valid_question
 
+from bridge.provider_contract import ResultStatus
+from bridge.voice_audio import MAX_FRAMES, validate_recording
+
+_MAX_WAV_BYTES = MAX_FRAMES * 2 + 4096
+_MAX_BASE64 = 4 * ((_MAX_WAV_BYTES + 2) // 3)
+_MAX_LINE = _MAX_BASE64 + 4096
+
 _SCENARIO = _ROOT / "scenarios" / "fixed" / "case_001.json"
 _VERSION = 1
 _KEYS = {"protocol_version", "request_id", "session_id", "expected_state_version", "command", "payload"}
 _COMMANDS = {"new_game", "start_investigation", "investigate", "commit_turn", "cancel_turn",
              "get_state", "get_history", "start_deduction", "return_to_investigation", "close_game", "shutdown",
-             "evaluate_deduction", "cancel_deduction", "commit_deduction", "cancel_generation"}
-_GENERATION_COMMANDS = {"investigate", "evaluate_deduction"}
+             "evaluate_deduction", "cancel_deduction", "commit_deduction", "cancel_generation", "transcribe"}
+_GENERATION_COMMANDS = {"investigate", "evaluate_deduction", "transcribe"}
 
 
 class _JSONObject(dict):
@@ -64,6 +72,7 @@ class _Generation:
     version: int
     command: str
     cancelled: Event = field(default_factory=Event)
+    audio: object | None = None
 
     def check_cancelled(self):
         if self.cancelled.is_set():
@@ -97,6 +106,10 @@ def _handle(controller, line):
         return _error(request_id, "invalid_request")
     if command == "investigate":
         if payload.keys() != {"text"} or not valid_question(payload["text"]):
+            return _error(request_id, "invalid_request")
+    elif command == "transcribe":
+        if (payload.keys() != {"wav_base64"} or not isinstance(payload["wav_base64"], str)
+                or not 0 < len(payload["wav_base64"]) <= _MAX_BASE64):
             return _error(request_id, "invalid_request")
     elif command == "get_state":
         if payload and (payload.keys() != {"recover"} or payload["recover"] is not True):
@@ -182,9 +195,10 @@ def _handle(controller, line):
 class _Controller:
     """Own session state and IPC output on one thread."""
 
-    def __init__(self, conversation, events):
+    def __init__(self, conversation, events, voice=None):
         self.manager = GameSessionManager()
         self.conversation = conversation
+        self.voice = voice
         self.active = None
         self.generation_ids = set()
         self.cancelled_response = None
@@ -195,8 +209,23 @@ class _Controller:
         self.worker.start()
 
     def start_generation(self, request_id, session_id, version, command, payload):
-        generation = _Generation(request_id, session_id, version, command)
-        if command == "investigate":
+        if self.active is not None:
+            raise GameSessionError("proposal_pending")
+        audio = None
+        if command == "transcribe":
+            self.manager.investigation_input(session_id, version)
+            try:
+                wav = base64.b64decode(payload["wav_base64"], validate=True)
+                if len(wav) > _MAX_WAV_BYTES:
+                    raise ValueError
+                validate_recording(wav)
+            except ValueError:
+                return _error(request_id, "invalid_audio")[0]
+            if self.voice is None:
+                return _error(request_id, "stt_unavailable")[0]
+            audio = self.voice.transcribe(wav)
+            work = audio.result
+        elif command == "investigate":
             snapshot, vocabulary = self.manager.investigation_input(session_id, version)
             question, conversation = payload["text"], self.conversation
 
@@ -208,11 +237,12 @@ class _Controller:
                 return snapshot, question, refusal, intents
         else:
             work = self.manager.deduction_work(session_id, version, payload, self.conversation)
-        if self.active is not None:
-            raise GameSessionError("proposal_pending")
+        generation = _Generation(request_id, session_id, version, command, audio=audio)
         try:
             self.jobs.put_nowait((generation, command, work))
         except Full:
+            if audio is not None:
+                audio.cancel()
             return _error(request_id, "generation_busy")[0]
         self.active = generation
         self.generation_ids.add(request_id)
@@ -257,6 +287,8 @@ class _Controller:
         if self.active is not None:
             active, self.active = self.active, None
             active.cancelled.set()
+            if active.audio is not None:
+                active.audio.cancel()
             self.cancelled_response = _error(active.request_id, "cancelled")[0]
 
     def complete(self, generation, stage, value, code):
@@ -270,6 +302,19 @@ class _Controller:
                 raise GameSessionError("state_conflict")
             if code is not None:
                 return _error(request_id, code)[0]
+            if stage == "transcribe":
+                if (value.request_id != generation.audio.request_id
+                        or not self.voice.is_current(value.request_id)):
+                    return _error(request_id, "cancelled")[0]
+                if value.status is not ResultStatus.SUCCESS:
+                    return _error(request_id, {
+                        ResultStatus.CANCELLED: "cancelled",
+                        ResultStatus.TIMEOUT: "stt_timeout",
+                        ResultStatus.PROVIDER_ERROR: "stt_failed",
+                    }[value.status])[0]
+                if not valid_question(value.value):
+                    return _error(request_id, "stt_failed")[0]
+                return _response(request_id, "ok", {"transcript": value.value.strip()}, session_id, version)
             if stage == "investigate":
                 snapshot, question, refusal, intent_ids = value
                 if refusal is None:
@@ -300,13 +345,21 @@ class _Controller:
 def _read_requests(events):
     # Raw reads avoid holding CPython's buffered stdin lock during a shutdown with stdin still open.
     pending = bytearray()
+    oversized = False
     try:
         while chunk := os.read(sys.stdin.fileno(), 65536):
-            pending.extend(chunk)
-            while (end := pending.find(b"\n")) >= 0:
-                events.put(("request", bytes(pending[:end])))
-                del pending[:end + 1]
-        if pending:
+            parts = chunk.split(b"\n")
+            for index, part in enumerate(parts):
+                if not oversized and len(pending) + len(part) > _MAX_LINE:
+                    pending.clear()
+                    oversized = True
+                if not oversized:
+                    pending.extend(part)
+                if index < len(parts) - 1:
+                    events.put(("request", bytes(pending)))
+                    pending.clear()
+                    oversized = False
+        if pending or oversized:
             events.put(("request", bytes(pending)))
     except OSError:
         pass
@@ -320,13 +373,13 @@ def _write_response(output, response):
     output.flush()
 
 
-def main(conversation=None):
+def main(conversation=None, *, voice=None):
     # The framework can redirect process-wide stdout while the controller is sending.
     output = sys.stdout.buffer
     if conversation is None:
         conversation = TextConversation(FrameworkTextProvider())
     events = Queue()
-    controller = _Controller(conversation, events)
+    controller = _Controller(conversation, events, voice)
     Thread(target=_read_requests, args=(events,), daemon=True).start()
     try:
         while True:
