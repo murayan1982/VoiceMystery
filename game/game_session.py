@@ -1,12 +1,13 @@
 """Own one in-memory game session and project its public state."""
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from hashlib import sha256
 import json
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal
+from unicodedata import normalize
 from uuid import uuid4
 
 from game.clue_state import ClueState, register_clues
@@ -36,6 +37,13 @@ _MESSAGES = {
     "request_conflict": "The commit request ID was used with different content.",
 }
 _HISTORY_PAGE_SIZE = 20
+_INTERACTION_DELTAS = {
+    "neutral": (0, 0, 0),
+    "polite": (2, -1, 0),
+    "empathetic": (3, -2, -1),
+    "accusatory": (-2, 3, 2),
+    "contradiction": (0, 2, 3),
+}
 
 
 class GameSessionError(ValueError):
@@ -68,11 +76,37 @@ class _DeductionResult:
 
 
 @dataclass(frozen=True, slots=True)
+class _Psychology:
+    trust: int = 30
+    wariness: int = 60
+    agitation: int = 10
+    confirmed_questions: frozenset[str] = field(default_factory=frozenset, repr=False)
+
+    def after_question(self, question: str, interaction_style: str | None) -> "_Psychology":
+        key = " ".join(normalize("NFKC", question).split()).casefold()
+        if key in self.confirmed_questions:
+            return self
+
+        confirmed_questions = self.confirmed_questions | {key}
+        if interaction_style is None:
+            return replace(self, confirmed_questions=confirmed_questions)
+
+        trust, wariness, agitation = _INTERACTION_DELTAS[interaction_style]
+        return _Psychology(
+            trust=max(0, min(100, self.trust + trust)),
+            wariness=max(0, min(100, self.wariness + wariness)),
+            agitation=max(0, min(100, self.agitation + agitation)),
+            confirmed_questions=confirmed_questions,
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class _Session:
     session_id: str
     scenario: _FrozenObject
     scenario_digest: str
     clue_state: ClueState
+    psychology: _Psychology = field(default_factory=_Psychology, repr=False)
     phase: _Phase = "BRIEFING"
     state_version: int = 0
     turn_count: int = 0
@@ -326,6 +360,7 @@ class GameSessionManager:
             state_version=current.state_version + 1,
             turn_count=current.turn_count + 1,
             conversation_history=(*current.conversation_history, (question, reply)),
+            psychology=current.psychology.after_question(question, None),
         )
         snapshot = _public_state(session)
         self._session = session
@@ -349,14 +384,18 @@ class GameSessionManager:
     ) -> PreparedInvestigation:
         reply = conversation.refusal_for(question)
         candidates: tuple[str, ...] = ()
+        interaction_style = None
         if reply is None:
             snapshot = _public_state(current)
             result = conversation.analyze_intents(snapshot, question, _intent_vocabulary(current))
             check_current()
+            interaction_style = result.interaction_style
             candidates, evidence = GameSessionManager._investigation_materials(current, result.intent_ids)
             selection = conversation.reply_with_materials(snapshot, question, evidence)
             reply = finalize_reply_text(evidence, selection)
-        return PreparedInvestigation(current.session_id, current.state_version, question, reply, candidates)
+        return PreparedInvestigation(
+            current.session_id, current.state_version, question, reply, candidates, interaction_style,
+        )
 
     def investigation_input(
         self, session_id: str, expected_state_version: int,
@@ -408,6 +447,7 @@ class GameSessionManager:
         session = replace(
             current,
             clue_state=register_clues(current.scenario, current.clue_state, prepared.candidate_clue_ids),
+            psychology=current.psychology.after_question(prepared.question, prepared.interaction_style),
             state_version=current.state_version + 1,
             turn_count=current.turn_count + 1,
             conversation_history=(*current.conversation_history, (prepared.question, prepared.reply_text)),

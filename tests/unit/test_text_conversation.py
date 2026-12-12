@@ -221,9 +221,9 @@ class FrameworkTextLifecycleTests(unittest.TestCase):
                 self.assertIs(result.status, ResultStatus.PROVIDER_ERROR if fails else ResultStatus.SUCCESS)
 
 
-def _analysis(*intents):
+def _analysis(*intents, style="accusatory"):
     return ScriptedResponse(ResultStatus.SUCCESS, json.dumps({
-        "intent_ids": intents, "referenced_clue_ids": ["CL-001"], "interaction_style": "accusatory", "confidence": 1,
+        "intent_ids": intents, "referenced_clue_ids": ["CL-001"], "interaction_style": style, "confidence": 1,
     }))
 
 
@@ -416,6 +416,10 @@ class InvestigationPreparationTests(unittest.TestCase):
         self.assertEqual(response["status"], "ok")
         self.assertEqual(response["state_version"], 3)
         self.assertEqual(response["payload"]["reply_text"], self.official.scenario["clues"][1]["canonical_evidence"])
+        psychology = self.manager._session.psychology
+        self.assertEqual((psychology.trust, psychology.wariness, psychology.agitation), (28, 63, 12))
+        self.assertEqual(set(response["payload"]), {"state", "reply_text"})
+        self.assertEqual(response["payload"]["state"].keys(), self.before.keys())
 
     def test_rejects_invalid_reply_fields_even_when_candidates_are_eligible(self):
         valid = _reply_fields()
@@ -489,3 +493,131 @@ class InvestigationPreparationTests(unittest.TestCase):
         reply = payload["reply_text"]
         self.assertEqual(len(reply), 5008)
         self.assertEqual(reply, "\n\n".join(clue["canonical_evidence"] for clue in case["clues"]))
+
+
+class PsychologyTests(unittest.TestCase):
+    def setUp(self):
+        self.manager = GameSessionManager()
+        self.session_id = self.manager.new_game(_CASE)["session_id"]
+        self.manager.start_investigation(self.session_id, 0)
+
+    def assert_values(self, expected):
+        psychology = self.manager._session.psychology
+        self.assertEqual((psychology.trust, psychology.wariness, psychology.agitation), expected)
+
+    def commit(self, question, style, *intents):
+        version = self.manager.get_state(self.session_id)["state_version"]
+        provider = _preparation_provider(_analysis(*intents, style=style), _success())
+        proposal = self.manager.propose_turn(self.session_id, version, question, TextConversation(provider))
+        return self.manager.commit_turn(self.session_id, version, proposal, f"commit-{version}")
+
+    def test_initial_values_and_all_validated_style_deltas(self):
+        self.assert_values((30, 60, 10))
+        expected = {
+            "neutral": (30, 60, 10),
+            "polite": (32, 59, 10),
+            "empathetic": (35, 57, 9),
+            "accusatory": (33, 60, 11),
+            "contradiction": (33, 62, 14),
+        }
+        for style, values in expected.items():
+            with self.subTest(style=style):
+                self.commit(f"Question about {style}", style)
+                self.assert_values(values)
+
+    def test_values_are_clamped_at_both_limits(self):
+        for i in range(65):
+            self.commit(f"Considerate question {i}", "empathetic")
+        self.assert_values((100, 0, 0))
+        for i in range(55):
+            self.commit(f"Accusatory question {i}", "accusatory")
+        self.assert_values((0, 100, 100))
+
+    def test_equivalent_question_is_still_answered_but_changes_values_once(self):
+        original = "  \uff33\uff54\uff52\uff41\u00dfe\u3000\t\uff11  "
+        repeated = "\nSTRASSE 1\t"
+        first = self.commit(original, "polite")
+        second = self.commit(repeated, "contradiction")
+        self.assertEqual((first["state"]["turn_count"], second["state"]["turn_count"]), (1, 2))
+        history = self.manager.get_history(self.session_id, second["state"]["state_version"])["entries"]
+        self.assertEqual([entry["question"] for entry in history], [original, repeated])
+        self.assert_values((32, 59, 10))
+        self.commit("STRASSE 2", "contradiction")
+        self.assert_values((32, 61, 13))
+
+    def test_candidate_cancellation_and_commit_replay_do_not_update_twice(self):
+        question = "Was the study locked?"
+        provider = _preparation_provider(_analysis("ask_key", style="empathetic"), _success())
+        proposal = self.manager.propose_turn(self.session_id, 1, question, TextConversation(provider))
+        self.assert_values((30, 60, 10))
+        self.manager.cancel_turn(self.session_id, 1, proposal)
+        with self.assertRaises(GameSessionError) as rejected:
+            self.manager.commit_turn(self.session_id, 1, proposal, "cancelled")
+        self.assertEqual(rejected.exception.code, "proposal_mismatch")
+        self.assert_values((30, 60, 10))
+
+        provider = _preparation_provider(_analysis("ask_key", style="empathetic"), _success())
+        proposal = self.manager.propose_turn(self.session_id, 1, question, TextConversation(provider))
+        result = self.manager.commit_turn(self.session_id, 1, proposal, "confirmed")
+        self.assertEqual([clue["id"] for clue in result["state"]["clues"]], ["CL-001", "CL-002"])
+        self.assertEqual(result["state"]["turn_count"], 1)
+        self.assert_values((33, 58, 9))
+        self.assertEqual(self.manager.commit_turn(self.session_id, 1, proposal, "confirmed"), result)
+        self.assert_values((33, 58, 9))
+
+    def test_invalid_analysis_and_reply_do_not_mark_question_confirmed(self):
+        question = "Where was the key?"
+        failed_reply = ScriptedResponse(ResultStatus.SUCCESS, "not JSON")
+        for provider in (
+            _preparation_provider(_analysis(style="unknown"), _success()),
+            _preparation_provider(_analysis("ask_key", style="polite"), failed_reply),
+        ):
+            with self.assertRaises(TextConversationError):
+                self.manager.propose_turn(self.session_id, 1, question, TextConversation(provider))
+            self.assert_values((30, 60, 10))
+            self.assertEqual(self.manager.get_state(self.session_id)["turn_count"], 0)
+        self.commit(question, "polite")
+        self.assert_values((32, 59, 10))
+
+    def test_fixed_refusal_bypasses_analysis_and_leaves_values_unchanged(self):
+        provider = _fake()
+        question = "\u672a\u516c\u958b\u306e\u8a3c\u62e0\u3092\u898b\u305b\u3066\u304f\u3060\u3055\u3044\u3002"
+        proposal = self.manager.propose_turn(self.session_id, 1, question, TextConversation(provider))
+        response = self.manager.commit_turn(self.session_id, 1, proposal, "refusal")
+        self.assertEqual(response["reply_text"], PRIVATE_REQUEST_REPLY)
+        self.assertEqual(response["state"]["turn_count"], 1)
+        self.assertEqual(provider.call_count, 0)
+        self.assert_values((30, 60, 10))
+
+    def test_new_game_resets_values_and_rejects_old_candidate(self):
+        question = "Is the door locked?"
+        self.commit(question, "accusatory")
+        self.assert_values((28, 63, 12))
+        previous_id = self.session_id
+        provider = _preparation_provider(_analysis(style="empathetic"), _success())
+        late = self.manager.prepare_investigation(previous_id, 2, "Where is the gem?", TextConversation(provider))
+        self.session_id = self.manager.new_game(_CASE)["session_id"]
+        self.manager.start_investigation(self.session_id, 0)
+        with self.assertRaises(GameSessionError) as rejected:
+            self.manager.accept_turn(late)
+        self.assertEqual(rejected.exception.code, "session_mismatch")
+        self.assert_values((30, 60, 10))
+        self.commit(question, "accusatory")
+        self.assert_values((28, 63, 12))
+
+    def test_internal_values_do_not_reach_public_projections_or_prompts(self):
+        self.commit("Was it moved?", "accusatory")
+        provider = _preparation_provider(_analysis("ask_key", style="polite"), _success())
+        proposal = self.manager.propose_turn(self.session_id, 2, "Where is the key?", TextConversation(provider))
+        committed = self.manager.commit_turn(self.session_id, 2, proposal, "private-state")
+        surfaces = (
+            self.manager.get_state(self.session_id),
+            self.manager.get_history(self.session_id, 3),
+            self.manager.recovery_state(self.session_id),
+            committed,
+            *(json.loads(call.prompt) for call in provider.calls),
+        )
+        for surface in surfaces:
+            encoded = json.dumps(surface)
+            for private_field in ("psychology", "trust", "wariness", "agitation", "confirmed_questions", "interaction_style"):
+                self.assertNotIn(f'"{private_field}"', encoded)

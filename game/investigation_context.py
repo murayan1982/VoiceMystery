@@ -23,6 +23,7 @@ class PreparedInvestigation:
     question: str = field(repr=False)
     reply_text: str = field(repr=False)
     candidate_clue_ids: tuple[str, ...]
+    interaction_style: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

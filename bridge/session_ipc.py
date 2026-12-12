@@ -256,10 +256,10 @@ class _Controller:
 
             def work():
                 refusal = conversation.refusal_for(question)
-                intents = () if refusal is not None else conversation.analyze_intents(
+                analysis = None if refusal is not None else conversation.analyze_intents(
                     snapshot, question, vocabulary,
-                ).intent_ids
-                return snapshot, question, refusal, intents
+                )
+                return snapshot, question, refusal, analysis
         else:
             work = self.manager.deduction_work(session_id, version, payload, self.conversation)
         generation = _Generation(request_id, session_id, version, command, audio=audio)
@@ -378,16 +378,18 @@ class _Controller:
                     return _error(request_id, "stt_failed")[0]
                 return _response(request_id, "ok", {"transcript": value.value.strip()}, session_id, version)
             if stage == "investigate":
-                snapshot, question, refusal, intent_ids = value
-                if refusal is None:
+                snapshot, question, refusal, analysis = value
+                if analysis is not None:
                     # Resolve disclosure on the state owner before passing allowed material to the worker.
-                    candidates, evidence = self.manager.investigation_materials(session_id, version, intent_ids)
+                    candidates, evidence = self.manager.investigation_materials(session_id, version, analysis.intent_ids)
                     conversation = self.conversation
 
                     def reply_work():
                         selection = conversation.reply_with_materials(snapshot, question, evidence)
-                        return PreparedInvestigation(session_id, version, question,
-                                                     finalize_reply_text(evidence, selection), candidates)
+                        return PreparedInvestigation(
+                            session_id, version, question, finalize_reply_text(evidence, selection),
+                            candidates, analysis.interaction_style,
+                        )
 
                     self.jobs.put_nowait((generation, "reply", reply_work))
                     self.active = generation
