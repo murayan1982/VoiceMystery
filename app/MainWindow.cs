@@ -30,6 +30,8 @@ namespace VoiceMystery
         private readonly WrapPanel actions = new WrapPanel { Margin = new Thickness(0, 22, 0, 0) };
         private readonly ScrollViewer scroll;
         private readonly TextBlock status;
+        private readonly Button cancelGeneration;
+        private TaskCompletionSource<bool> generationCancellation;
         private PublicSession session;
         private readonly string[] deductionDraft = new string[DeductionLabels.Length];
         private string suspendedQuestion;
@@ -61,8 +63,21 @@ namespace VoiceMystery
             status.Margin = new Thickness(28, 8, 28, 16);
             status.Visibility = Visibility.Collapsed;
             AutomationProperties.SetAutomationId(status, "OperationStatus");
-            DockPanel.SetDock(status, Dock.Bottom);
-            layout.Children.Add(status);
+            var operationBar = new DockPanel();
+            cancelGeneration = CreateAction("生成を取り消す", "CancelGeneration", () =>
+            {
+                if (generationCancellation != null && generationCancellation.TrySetResult(true))
+                {
+                    cancelGeneration.IsEnabled = false;
+                    SetStatus("取り消しています…");
+                }
+            }, false);
+            cancelGeneration.Visibility = Visibility.Collapsed;
+            DockPanel.SetDock(cancelGeneration, Dock.Right);
+            operationBar.Children.Add(cancelGeneration);
+            operationBar.Children.Add(status);
+            DockPanel.SetDock(operationBar, Dock.Bottom);
+            layout.Children.Add(operationBar);
             content.Margin = new Thickness(28, 36, 28, 28);
             scroll = new ScrollViewer
             {
@@ -203,10 +218,22 @@ namespace VoiceMystery
             }
             BeginOperation("回答を解析しています…", async () =>
             {
-                SessionResponse response = await client.EvaluateDeductionAsync(session, deductionDraft);
+                SessionResponse response = await WithGenerationCancellation(
+                    (cancellation, ended) => client.EvaluateDeductionAsync(session, deductionDraft, cancellation, ended));
+                if (closing)
+                    return;
+                if (response == null || response.ProposalId == null)
+                {
+                    if (response != null)
+                    {
+                        session = response.State;
+                        ShowDeduction(true);
+                    }
+                    SetStatus("解析を取り消しました。入力内容を保持しています。");
+                    return;
+                }
                 session = response.State;
-                if (!closing)
-                    ShowDeductionInterpretation(response);
+                ShowDeductionInterpretation(response);
             });
         }
 
@@ -232,8 +259,15 @@ namespace VoiceMystery
             {
                 SessionResponse result = await client.ResolveDeductionAsync(session, evaluation.ProposalId, true);
                 session = result.State;
-                if (!closing)
+                if (closing)
+                    return;
+                if (session.Phase == "RESULT")
                     ShowEnding(result);
+                else
+                {
+                    ShowDeduction(true);
+                    SetStatus("推理は確定されませんでした。入力内容を保持しています。");
+                }
             }), true);
             AddAction("入力に戻る", "CancelDeduction", () => CancelDeduction(evaluation.ProposalId, false), false);
             AddAction("調査に戻る", "ResumeFromEvaluation", () => CancelDeduction(evaluation.ProposalId, true), false);
@@ -542,9 +576,17 @@ namespace VoiceMystery
                 string question = input.Text;
                 BeginOperation("返信を待っています…", async () =>
                 {
-                    SessionResponse response = await client.InvestigateAsync(session, question);
+                    SessionResponse response = await WithGenerationCancellation(
+                        (cancellation, ended) => client.InvestigateAsync(session, question, cancellation, ended));
                     if (closing)
                         return;
+                    if (response == null || response.ReplyText == null)
+                    {
+                        if (response != null)
+                            session = response.State;
+                        SetStatus("質問は確定されませんでした。下書きを保持しています。");
+                        return;
+                    }
                     session = response.State;
                     PopulateEvidence(evidence);
                     latestInvestigationReply = response.ReplyText;
@@ -645,6 +687,21 @@ namespace VoiceMystery
             status.Visibility = text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         }
 
+        private async Task<SessionResponse> WithGenerationCancellation(
+            Func<Task, Action, Task<SessionResponse>> operation)
+        {
+            var cancellation = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            generationCancellation = cancellation;
+            cancelGeneration.IsEnabled = true;
+            cancelGeneration.Visibility = Visibility.Visible;
+            try { return await operation(cancellation.Task, () => { cancelGeneration.Visibility = Visibility.Collapsed; }); }
+            finally
+            {
+                generationCancellation = null;
+                cancelGeneration.Visibility = Visibility.Collapsed;
+            }
+        }
+
         private async void BeginOperation(string message, Func<Task> operation)
         {
             if (closing || activeOperation != null)
@@ -704,6 +761,9 @@ namespace VoiceMystery
                 return;
 
             closing = true;
+            if (generationCancellation != null)
+                generationCancellation.TrySetResult(true);
+            cancelGeneration.Visibility = Visibility.Collapsed;
             actions.IsEnabled = false;
             UpdateDraftControls();
             if (historyView != null)

@@ -10,7 +10,9 @@ from unittest.mock import Mock, patch
 
 from bridge.framework_runtime import FrameworkRuntime, FrameworkRuntimeError
 from bridge.provider_contract import LLMRequest, LLMRole, ResultStatus
-from bridge.session_ipc import _handle
+from queue import Queue
+
+from bridge.session_ipc import _Controller, _handle
 from bridge.text_conversation import (
     FrameworkTextProvider, PRIVATE_REQUEST_REPLY, TextConversation, TextConversationError,
 )
@@ -388,7 +390,16 @@ class InvestigationPreparationTests(unittest.TestCase):
             "expected_state_version": 2, "command": "investigate", "payload": {"text": question},
         }
         service = TextConversation(provider)
-        response, shutdown = _handle(self.manager, json.dumps(wire).encode("utf-8"), service)
+        controller = _Controller(service, Queue())
+        self.addCleanup(controller.worker.join, 2)
+        self.addCleanup(controller.stop)
+        controller.manager = self.manager
+        pending, shutdown = _handle(controller, json.dumps(wire).encode("utf-8"))
+        self.assertIsNone(pending)
+        for step in ("investigate", "reply"):
+            event, completion = controller.events.get(timeout=2)
+            self.assertEqual((event, completion[1]), ("completion", step))
+            response = controller.complete(*completion)
         self.assertFalse(shutdown)
         proposal_id = response["payload"]["proposal_id"]
         self.assertEqual(response, {
@@ -398,7 +409,7 @@ class InvestigationPreparationTests(unittest.TestCase):
         self.assertEqual(self.manager.get_state(self.session), self.before)
         self.assertEqual(self.manager.get_history(self.session, 2), self.history)
         commit = dict(wire, request_id="commit-test", command="commit_turn", payload={"proposal_id": proposal_id})
-        response, _ = _handle(self.manager, json.dumps(commit).encode("utf-8"), service)
+        response, _ = _handle(controller, json.dumps(commit).encode("utf-8"))
         self.assertEqual(response["status"], "ok")
         self.assertEqual(response["state_version"], 3)
         self.assertEqual(response["payload"]["reply_text"], self.official.scenario["clues"][1]["canonical_evidence"])

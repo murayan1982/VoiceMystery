@@ -8,6 +8,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
+from time import monotonic, sleep
 import unittest
 from uuid import uuid4
 
@@ -145,14 +146,17 @@ class _SessionIPCProcess(unittest.TestCase):
         self.worker_directory = Path(elsewhere)
         environment = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR") if key in os.environ}
         environment.update(TEMP=elsewhere, TMP=elsewhere, VOICEMYSTERY_ALLOW_REAL_API="0")
+        self._spawn(environment)
+        self.addCleanup(self._reap)
+
+    def _spawn(self, environment):
         self.child = subprocess.Popen(
-            [sys.executable, "-I", "-B", "-u", *self.worker], cwd=elsewhere, env=environment,
+            [sys.executable, "-I", "-B", "-u", *self.worker], cwd=self.worker_directory, env=environment,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
         self.lines = Queue()
         self.reader = Thread(target=self._read_lines, daemon=True)
         self.reader.start()
-        self.addCleanup(self._reap)
 
     def _read_lines(self):
         for line in self.child.stdout:
@@ -173,8 +177,14 @@ class _SessionIPCProcess(unittest.TestCase):
         self.assertFalse(self.reader.is_alive())
 
     def _exchange(self, wire):
+        self._write(wire)
+        return self._receive()
+
+    def _write(self, wire):
         self.child.stdin.write(wire + b"\n")
         self.child.stdin.flush()
+
+    def _receive(self):
         try:
             raw = self.lines.get(timeout=5)
         except Empty:
@@ -1012,3 +1022,250 @@ class DeductionIPCTests(_SessionIPCProcess):
                 request = self._at("evaluate_deduction", before, answers)
                 self._assert_error(self._send(request), code, request["request_id"])
                 self.assertEqual(self._state(before), before)
+
+
+_COMPETITION_WORKER = _DEDUCTION_WORKER.rsplit("raise SystemExit", 1)[0] + """
+from contextlib import redirect_stdout
+from time import monotonic, sleep
+import os
+
+class DelayedProvider(Provider):
+    def generate(self, request):
+        hold = Path('hold_generation')
+        if hold.exists() and hold.read_text(encoding='utf-8') in ('', request.role.value):
+            with open(os.devnull, "w", encoding="utf-8") as sink, redirect_stdout(sink):
+                print("Fake framework output")
+                Path('entered_generation').touch()
+                deadline = monotonic() + 12
+                while hold.exists() and monotonic() < deadline:
+                    sleep(0.01)
+                result = super().generate(request)
+            Path('finished_generation').touch()
+            return result
+        return super().generate(request)
+
+handle = session_ipc._handle
+
+def lose_commit_response(controller, line):
+    response, shutdown = handle(controller, line)
+    if response is not None and response["status"] == "ok":
+        command = json.loads(line)["command"]
+        if command in ("commit_turn", "commit_deduction"):
+            with Path("commit_requests.jsonl").open("a", encoding="utf-8") as requests:
+                print(line.decode("utf-8"), file=requests)
+            if Path("lose_commit_response").exists():
+                return None, shutdown
+    return response, shutdown
+
+session_ipc._handle = lose_commit_response
+raise SystemExit(session_ipc.main(TextConversation(DelayedProvider())))
+"""
+
+
+class CompetitionSessionIPCTests(_SessionIPCProcess):
+    worker = ["-c", _COMPETITION_WORKER, str(_ROOT)]
+
+    def _at(self, command, state, payload=None):
+        return self._request(command, session_id=state["session_id"],
+                             expected_state_version=None if command == "get_state" else state["state_version"],
+                             payload=payload or {})
+
+    def _start(self):
+        briefing = self._game("new_game")
+        return self._send(self._at("start_investigation", briefing))["payload"]
+
+    def _question(self, state):
+        return self._at("investigate", state, {"text": "ask_key"})
+
+    def _send_without_waiting(self, request):
+        self._write(json.dumps(request).encode("utf-8"))
+
+    def _file(self, name):
+        return self.worker_directory / name
+
+    def _wait_for(self, name):
+        deadline = monotonic() + 4
+        while not self._file(name).exists():
+            self.assertLess(monotonic(), deadline, f"Fake worker did not reach {name}")
+            sleep(0.01)
+
+    def _hold(self, request, role=""):
+        self._file("hold_generation").write_text(role, encoding="utf-8")
+        self._send_without_waiting(request)
+        self._wait_for("entered_generation")
+
+    def _assert_no_late_reply(self):
+        with self.assertRaises(Empty):
+            self.lines.get(timeout=0.15)
+
+    def _release(self):
+        self._file("hold_generation").unlink()
+        self._wait_for("finished_generation")
+
+    def _deduction_ready(self, state):
+        deduction = self._send(self._at("start_deduction", state))["payload"]
+        answers = {"actor": "エレナ", "method": "", "motive": "", "location": ""}
+        return deduction, self._at("evaluate_deduction", deduction, answers)
+
+    def test_generation_cancel_is_received_while_each_provider_is_blocked(self):
+        for role in ("intent_analyzer", "character_responder", "deduction_analyzer"):
+            with self.subTest(role=role):
+                deduction = role == "deduction_analyzer"
+                state = self._start()
+                request = self._question(state)
+                if deduction:
+                    state, request = self._deduction_ready(state)
+                self._hold(request, role)
+                same_id = dict(self._at("get_state", state), request_id=request["request_id"])
+                self._assert_error(self._send(same_id), "request_conflict", request["request_id"])
+                for overrides, code in (
+                    ({"payload": {"target_request_id": str(uuid4())}}, "proposal_mismatch"),
+                    ({"expected_state_version": state["state_version"] - 1}, "state_conflict"),
+                ):
+                    invalid = self._at("cancel_generation", state, {"target_request_id": request["request_id"]})
+                    invalid.update(overrides)
+                    self._assert_error(self._send(invalid), code, invalid["request_id"])
+                cancel = self._at("cancel_generation", state, {"target_request_id": request["request_id"]})
+                self.assertEqual(self._send(cancel)["status"], "ok")
+                cancelled, _ = self._receive()
+                self._assert_error(cancelled, "cancelled", request["request_id"])
+                self.assertEqual(self._send(self._at("get_state", state))["payload"], state)
+                self._release()
+                self._assert_no_late_reply()
+                answer = self._send(dict(request, request_id=str(uuid4())))
+                self.assertEqual(answer["status"], "ok" if deduction else "proposed")
+                for path in ("entered_generation", "finished_generation"):
+                    self._file(path).unlink()
+
+    def test_cancel_responses_reach_ipc_while_framework_stdout_is_redirected(self):
+        state = self._start()
+        question = self._question(state)
+        self._hold(question, "character_responder")
+        cancel = self._at("cancel_generation", state, {"target_request_id": question["request_id"]})
+        self.assertEqual(self._send(cancel), {
+            "protocol_version": 1, "request_id": cancel["request_id"], "session_id": state["session_id"],
+            "status": "ok", "state_version": state["state_version"], "payload": {},
+        })
+        cancelled, _ = self._receive()
+        self._assert_error(cancelled, "cancelled", question["request_id"])
+        self.assertTrue(self._file("hold_generation").exists())
+        self.assertFalse(self._file("finished_generation").exists())
+
+        self._release()
+        # Completion of a subsequent generation also drains the older worker's completion.
+        next_question = self._question(state)
+        proposal = self._send(next_question)
+        self.assertEqual((proposal["request_id"], proposal["status"]), (next_question["request_id"], "proposed"))
+        self._assert_no_late_reply()
+        self.assertEqual(self._game("get_state", session_id=state["session_id"]), state)
+        history = self._send(self._at("get_history", state, {"before_turn": None}))
+        self.assertEqual(history["payload"], {"entries": [], "next_before_turn": None})
+
+    def test_close_replace_and_shutdown_invalidate_a_blocked_worker(self):
+        for command in ("close_game", "new_game", "shutdown"):
+            with self.subTest(command=command):
+                state = self._start()
+                request = self._question(state)
+                self._hold(request)
+                handoff = self._at(command, state) if command == "close_game" else self._request(command)
+                response = self._send(handoff)
+                self.assertEqual(response["status"], "ok")
+                if command == "shutdown":
+                    self.assertEqual(self.child.wait(timeout=2), 0)
+                    self.assertIsNone(self.lines.get(timeout=2))
+                    return
+                cancelled, _ = self._receive()
+                self._assert_error(cancelled, "cancelled", request["request_id"])
+                fresh = response["payload"] if command == "new_game" else self._game("new_game")
+                self._release()
+                self._assert_no_late_reply()
+                old_state = self._at("get_state", state)
+                self._assert_error(self._send(old_state), "session_mismatch", old_state["request_id"])
+                self.assertEqual(self._send(self._at("get_state", fresh))["payload"], fresh)
+                for path in ("entered_generation", "finished_generation"):
+                    self._file(path).unlink()
+
+    def test_candidate_cancel_and_commit_obey_acceptance_order_for_both_phases(self):
+        for deduction in (False, True):
+            for cancel_first in (False, True):
+                with self.subTest(deduction=deduction, cancel_first=cancel_first):
+                    state = self._start()
+                    if deduction:
+                        state, request = self._deduction_ready(state)
+                        candidate = self._send(request)["payload"]
+                        state = candidate["state"]
+                        target = {"proposal_id": candidate["proposal_id"]}
+                    else:
+                        pending = self._propose(self._question(state))
+                        target = pending["payload"]
+                    suffix = "deduction" if deduction else "turn"
+                    cancel = self._at("cancel_" + suffix, state, target)
+                    commit = self._at("commit_" + suffix, state, target)
+                    if cancel_first:
+                        self.assertEqual(self._send(cancel)["status"], "ok")
+                        error = self._send(commit)
+                        self._assert_error(error, "state_conflict" if deduction else "proposal_mismatch",
+                                           commit["request_id"])
+                        recovery = self._send(self._at("get_state", state, {"recover": True}))["payload"]
+                        self.assertNotIn("ending", recovery)
+                        self.assertEqual(recovery["state"]["turn_count"], 0)
+                    else:
+                        result = self._send(commit)
+                        self._assert_error(self._send(cancel), "state_conflict", cancel["request_id"])
+                        self.assertEqual(self._send(commit), result)
+                        self.assertEqual(self._send(self._at("get_state", state, {"recover": True}))["payload"],
+                                         result["payload"])
+
+    def test_dropped_commit_responses_are_idempotent_and_state_can_be_recovered(self):
+        state = self._start()
+        turn = self._propose(self._question(state))
+        visible = self._send(self._at("get_state", state, {"recover": True}))["payload"]
+        self.assertEqual(visible, {"state": state, "reply_text": None})
+        self._verify_lost_commit(turn, state)
+        state = self._send(self._at("get_state", state))["payload"]
+        history = self._send(self._at("get_history", state, {"before_turn": None}))["payload"]["entries"]
+        self.assertEqual(len(history), 1)
+        recovery = self._send(self._at("get_state", state, {"recover": True}))["payload"]
+        self.assertEqual(recovery["reply_text"], history[0]["reply"])
+        self.assertEqual([clue["id"] for clue in recovery["state"]["clues"]], ["CL-001", "CL-002"])
+        _, request = self._deduction_ready(state)
+        evaluation = self._send(request)["payload"]
+        self.assertEqual(self._send(self._at("get_state", evaluation["state"], {"recover": True}))["payload"],
+                         {"state": evaluation["state"]})
+        deduction = self._at("commit_deduction", evaluation["state"], {"proposal_id": evaluation["proposal_id"]})
+        self._verify_lost_commit(deduction, evaluation["state"])
+        result = self._send(deduction)["payload"]
+        self.assertEqual((result["score"], result["ending"]["outcome"]), (25, "unresolved"))
+        self.assertEqual(result["state"]["turn_count"], 1)
+
+    def _verify_lost_commit(self, request, original):
+        flag = self._file("lose_commit_response")
+        flag.touch()
+        self._send_without_waiting(request)
+        self._assert_no_late_reply()
+        self._send_without_waiting(request)
+        recovery, _ = self._receive_after_state_request(original)
+        self.assertEqual(recovery["state_version"], original["state_version"] + 1)
+        self._assert_no_late_reply()
+        flag.unlink()
+        replay = self._send(request)
+        self.assertEqual(recovery["payload"], replay["payload"])
+        requests = self._file("commit_requests.jsonl").read_text(encoding="utf-8").splitlines()
+        self.assertEqual([json.loads(line) for line in requests[-3:]], [request] * 3)
+
+    def _receive_after_state_request(self, original):
+        return self._exchange(json.dumps(self._at("get_state", original, {"recover": True})).encode("utf-8"))
+
+    def test_worker_death_requires_fresh_session(self):
+        state = self._start()
+        self._hold(self._question(state))
+        self.child.kill()
+        self.child.wait(timeout=2)
+        self.assertIsNone(self.lines.get(timeout=2))
+        self._reap()
+        self._spawn({**{key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR") if key in os.environ},
+                     "VOICEMYSTERY_ALLOW_REAL_API": "0"})
+        fresh = self._game("new_game")
+        self.assertNotEqual(fresh["session_id"], state["session_id"])
+        old_state = self._at("get_state", state)
+        self._assert_error(self._send(old_state), "session_mismatch", old_state["request_id"])

@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.Runtime.Serialization.Json;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Xml;
@@ -177,7 +178,7 @@ namespace VoiceMystery
         internal SessionConnectionException() : base("Session connection failed.") { }
     }
 
-    // The window serializes requests. Transport tasks never mutate client ownership.
+    // The window serializes operations. The transport also accepts cancellation while generation is pending.
     internal sealed class SessionClient
     {
         private const int RequestTimeout = 5000;
@@ -190,12 +191,12 @@ namespace VoiceMystery
         {
             "invalid_request", "unsupported_protocol", "unknown_command", "scenario_invalid",
             "session_mismatch", "state_conflict", "invalid_phase", "internal_error",
-            "proposal_pending", "proposal_mismatch", "request_conflict"
+            "proposal_pending", "proposal_mismatch", "request_conflict", "cancelled", "generation_busy"
         };
 
         internal static readonly string RepositoryRoot = Path.GetFullPath(
             Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", ".."));
-        private Process process;
+        private Transport transport;
         private Task stopping;
         private string lastSessionId;
 
@@ -204,10 +205,13 @@ namespace VoiceMystery
             return (await SendRequestAsync(command, current, null)).State;
         }
 
-        internal async Task<SessionResponse> InvestigateAsync(PublicSession current, string text)
+        internal async Task<SessionResponse> InvestigateAsync(PublicSession current, string text,
+            Task cancellation, Action generationEnded)
         {
-            SessionResponse proposal = await SendRequestAsync("investigate", current,
-                new Dictionary<string, object> { { "text", text } });
+            SessionResponse proposal = await GenerateAsync("investigate", current,
+                new Dictionary<string, object> { { "text", text } }, cancellation, generationEnded);
+            if (proposal == null)
+                return null;
             return await SendRequestAsync("commit_turn", current,
                 new Dictionary<string, object> { { "proposal_id", proposal.ProposalId } });
         }
@@ -218,18 +222,81 @@ namespace VoiceMystery
             return (await SendRequestAsync("get_history", current, payload)).History;
         }
 
-        internal Task<SessionResponse> EvaluateDeductionAsync(PublicSession current, string[] answers)
+        internal Task<SessionResponse> EvaluateDeductionAsync(PublicSession current, string[] answers,
+            Task cancellation, Action generationEnded)
         {
             var payload = new Dictionary<string, object>();
             for (int i = 0; i < DeductionKeys.Length; i++)
                 payload.Add(DeductionKeys[i], answers[i] ?? "");
-            return SendRequestAsync("evaluate_deduction", current, payload);
+            return GenerateAsync("evaluate_deduction", current, payload, cancellation, generationEnded);
         }
 
         internal Task<SessionResponse> ResolveDeductionAsync(PublicSession current, string proposalId, bool commit)
         {
             return SendRequestAsync(commit ? "commit_deduction" : "cancel_deduction", current,
                 new Dictionary<string, object> { { "proposal_id", proposalId } });
+        }
+
+        private async Task<SessionResponse> GenerateAsync(string command, PublicSession current,
+            Dictionary<string, object> payload, Task cancellation, Action generationEnded)
+        {
+            try
+            {
+                string requestId = Guid.NewGuid().ToString();
+                Task<SessionResponse> pending = ExchangeAsync(transport, command, current, RequestTimeout, payload, requestId);
+                try
+                {
+                    if (await Task.WhenAny(pending, cancellation) == pending && !cancellation.IsCompleted)
+                    {
+                        SessionResponse completed = await pending;
+                        generationEnded();
+                        return completed;
+                    }
+
+                    bool cancelled = false;
+                    try
+                    {
+                        await ExchangeAsync(transport, "cancel_generation", current, RequestTimeout,
+                            new Dictionary<string, object> { { "target_request_id", requestId } });
+                        cancelled = true;
+                    }
+                    catch (SessionRejectedException error)
+                    {
+                        if (error.Code != "proposal_mismatch" && error.Code != "state_conflict")
+                            throw new SessionConnectionException();
+                    }
+
+                    SessionResponse candidate = await pending;
+                    Require(!cancelled);
+                    var proposal = new Dictionary<string, object> { { "proposal_id", candidate.ProposalId } };
+                    if (command == "investigate")
+                    {
+                        await ExchangeAsync(transport, "cancel_turn", current, RequestTimeout, proposal);
+                        return null;
+                    }
+                    return await ExchangeAsync(transport, "cancel_deduction", candidate.State, RequestTimeout, proposal);
+                }
+                catch (SessionRejectedException error)
+                {
+                    if (error.Code == "cancelled" && cancellation.IsCompleted)
+                        return null;
+                    throw;
+                }
+                finally
+                {
+                    ObserveFault(pending);
+                }
+            }
+            catch (SessionRejectedException)
+            {
+                throw;
+            }
+            catch (Exception)
+            {
+                // An uncertain generation or exchange cannot be reused.
+            }
+            await AbortAsync();
+            throw new SessionConnectionException();
         }
 
         private async Task<SessionResponse> SendRequestAsync(string command, PublicSession current,
@@ -242,10 +309,12 @@ namespace VoiceMystery
                     await stopping;
                     stopping = null;
                 }
-                if (process == null && command == "new_game")
+                if (transport == null && command == "new_game")
                     StartProcess();
-                Require(process != null);
-                SessionResponse response = await ExchangeAsync(process, command, current, RequestTimeout, payload);
+                Require(transport != null);
+                SessionResponse response = command == "commit_turn" || command == "commit_deduction"
+                    ? await CommitAsync(transport, command, current, payload)
+                    : await ExchangeAsync(transport, command, current, RequestTimeout, payload);
                 if (command == "new_game")
                 {
                     Require(response.State.Id != lastSessionId);
@@ -259,16 +328,73 @@ namespace VoiceMystery
             }
             catch (Exception)
             {
-                // Any other failure leaves the command result unknown.
+                // An uncertain generation or exchange cannot be reused.
             }
             await AbortAsync();
             throw new SessionConnectionException();
         }
 
+        private static void ObserveFault(Task work)
+        {
+            work.ContinueWith(failed => GC.KeepAlive(failed.Exception), TaskContinuationOptions.OnlyOnFaulted);
+        }
+
+        private static async Task<SessionResponse> CommitAsync(Transport channel, string command, PublicSession current,
+            Dictionary<string, object> proposal)
+        {
+            string requestId = Guid.NewGuid().ToString();
+            try { return await ExchangeAsync(channel, command, current, RequestTimeout, proposal, requestId); }
+            catch (TimeoutException) { }
+
+            try { return await ExchangeAsync(channel, command, current, RequestTimeout, proposal, requestId); }
+            catch (TimeoutException) { }
+            catch (SessionRejectedException) { }
+
+            SessionResponse latest;
+            try
+            {
+                latest = await ExchangeAsync(channel, "get_state", current, RequestTimeout,
+                    new Dictionary<string, object> { { "recover", true } });
+                if (latest.State.Version == current.Version)
+                {
+                    // A confirmed unchanged state permits discarding the still pending candidate.
+                    bool turn = command == "commit_turn";
+                    try
+                    {
+                        SessionResponse cancelled = await ExchangeAsync(channel,
+                            turn ? "cancel_turn" : "cancel_deduction", current, RequestTimeout, proposal);
+                        return turn ? new SessionResponse(latest.State, null) : cancelled;
+                    }
+                    catch (SessionRejectedException error)
+                    {
+                        if (error.Code == "proposal_mismatch" && turn)
+                            return new SessionResponse(latest.State, null);
+                        throw;
+                    }
+                }
+                Require(latest.State.Version > current.Version);
+                Require(command == "commit_turn"
+                    ? latest.State.Phase == "INVESTIGATING" && latest.State.TurnCount > current.TurnCount
+                    : latest.State.Phase == "RESULT" && latest.Ending != null);
+                if (command == "commit_turn")
+                {
+                    SessionResponse history = await ExchangeAsync(channel, "get_history", latest.State, RequestTimeout,
+                        new Dictionary<string, object> { { "before_turn", null } });
+                    Require(history.History.Entries.Count > 0
+                        && history.History.Entries[history.History.Entries.Count - 1].Reply == latest.ReplyText);
+                }
+                return latest;
+            }
+            catch (SessionRejectedException)
+            {
+                throw new SessionConnectionException();
+            }
+        }
+
         internal async Task ShutdownAsync(int milliseconds)
         {
-            Process child = process;
-            if (child == null || milliseconds <= 0)
+            Transport channel = transport;
+            if (channel == null || milliseconds <= 0)
             {
                 await AbortAsync();
                 return;
@@ -277,9 +403,9 @@ namespace VoiceMystery
             Stopwatch timer = Stopwatch.StartNew();
             try
             {
-                await ExchangeAsync(child, "shutdown", null, milliseconds);
+                await ExchangeAsync(channel, "shutdown", null, milliseconds);
                 int remaining = Math.Max(0, milliseconds - (int)timer.ElapsedMilliseconds);
-                await Task.Run(() => child.WaitForExit(remaining));
+                await Task.Run(() => channel.Child.WaitForExit(remaining));
             }
             catch (Exception)
             {
@@ -290,13 +416,14 @@ namespace VoiceMystery
 
         internal Task AbortAsync()
         {
-            if (process == null)
+            if (transport == null)
                 return stopping ?? Task.FromResult(false);
-            Process child = process;
-            process = null;
+            Transport channel = transport;
+            transport = null;
+            channel.Fail();
             stopping = Task.Run(() =>
             {
-                using (child)
+                using (Process child = channel.Child)
                 {
                     if (!child.HasExited)
                     {
@@ -330,16 +457,18 @@ namespace VoiceMystery
                 StandardOutputEncoding = Utf8,
                 StandardErrorEncoding = Encoding.UTF8
             };
-            process = Process.Start(start);
-            Require(process != null);
-            process.ErrorDataReceived += (sender, args) => { };
-            process.BeginErrorReadLine();
+            Process child = Process.Start(start);
+            Require(child != null);
+            transport = new Transport(child);
+            child.ErrorDataReceived += (sender, args) => { };
+            child.BeginErrorReadLine();
         }
 
-        private static async Task<SessionResponse> ExchangeAsync(Process child, string command,
-            PublicSession current, int milliseconds, Dictionary<string, object> payload = null)
+        private static async Task<SessionResponse> ExchangeAsync(Transport channel, string command,
+            PublicSession current, int milliseconds, Dictionary<string, object> payload = null, string requestId = null)
         {
-            string requestId = Guid.NewGuid().ToString();
+            Require(channel != null);
+            requestId = requestId ?? Guid.NewGuid().ToString();
             var request = new Dictionary<string, object>
             {
                 { "protocol_version", 1 }, { "request_id", requestId },
@@ -348,40 +477,121 @@ namespace VoiceMystery
                 { "command", command }, { "payload", payload ?? new Dictionary<string, object>() }
             };
             byte[] bytes = Utf8.GetBytes(new JavaScriptSerializer().Serialize(request) + "\n");
-            Task<string> read = Task.Run(() =>
-            {
-                Stream input = child.StandardInput.BaseStream;
-                input.Write(bytes, 0, bytes.Length);
-                input.Flush();
-                return child.StandardOutput.ReadLine();
-            });
-            using (var timeout = new System.Threading.CancellationTokenSource())
-            {
-                if (await Task.WhenAny(read, Task.Delay(milliseconds, timeout.Token)) != read)
-                {
-                    // The caller reclaims the process, which releases this read.
-                    ObserveFault(read);
-                    throw new SessionConnectionException();
-                }
-                timeout.Cancel();
-            }
+            XElement root = await channel.ExchangeAsync(requestId, bytes, milliseconds);
             int? beforeTurn = command == "get_history" ? (int?)payload["before_turn"] : null;
-            return ReadResponse(await read, requestId, command, current, beforeTurn);
+            return ReadResponse(root, requestId, command, current, beforeTurn,
+                command == "get_state" && payload != null);
         }
 
-        private static void ObserveFault(Task task)
+        private sealed class Transport
         {
-            task.ContinueWith(failed => GC.KeepAlive(failed.Exception), TaskContinuationOptions.OnlyOnFaulted);
+            internal readonly Process Child;
+            private readonly object gate = new object();
+            private readonly SemaphoreSlim writer = new SemaphoreSlim(1);
+            private readonly Dictionary<string, TaskCompletionSource<XElement>> pending =
+                new Dictionary<string, TaskCompletionSource<XElement>>(StringComparer.Ordinal);
+            private bool failed;
+
+            internal Transport(Process child)
+            {
+                Child = child;
+                Task.Run((Action)ReadResponses);
+            }
+
+            internal async Task<XElement> ExchangeAsync(string id, byte[] bytes, int milliseconds)
+            {
+                var response = new TaskCompletionSource<XElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+                lock (gate)
+                {
+                    Require(!failed);
+                    pending.Add(id, response);
+                }
+                try
+                {
+                    ObserveFault(WriteRequestAsync(bytes));
+                    using (var timeout = new CancellationTokenSource())
+                    {
+                        if (await Task.WhenAny(response.Task, Task.Delay(milliseconds, timeout.Token)) != response.Task)
+                            throw new TimeoutException();
+                        timeout.Cancel();
+                    }
+                    return await response.Task;
+                }
+                finally
+                {
+                    lock (gate)
+                        pending.Remove(id);
+                    if (response.Task.IsFaulted)
+                        GC.KeepAlive(response.Task.Exception);
+                }
+            }
+
+            private async Task WriteRequestAsync(byte[] bytes)
+            {
+                await writer.WaitAsync().ConfigureAwait(false);
+                try
+                {
+                    Stream input = Child.StandardInput.BaseStream;
+                    await input.WriteAsync(bytes, 0, bytes.Length).ConfigureAwait(false);
+                    await input.FlushAsync().ConfigureAwait(false);
+                }
+                catch (Exception)
+                {
+                    Fail();
+                }
+                finally
+                {
+                    writer.Release();
+                }
+            }
+
+            private void ReadResponses()
+            {
+                try
+                {
+                    string line;
+                    while ((line = Child.StandardOutput.ReadLine()) != null)
+                    {
+                        XElement root;
+                        using (XmlDictionaryReader reader = JsonReaderWriterFactory.CreateJsonReader(
+                            Utf8.GetBytes(line), XmlDictionaryReaderQuotas.Max))
+                            root = XElement.Load(reader, LoadOptions.PreserveWhitespace);
+                        var outer = Object(root, "protocol_version", "request_id", "session_id",
+                            "status", "state_version", "payload");
+                        Require(Number(outer["protocol_version"]) == 1);
+                        string id = Text(outer["request_id"]);
+                        lock (gate)
+                        {
+                            TaskCompletionSource<XElement> response;
+                            if (pending.TryGetValue(id, out response))
+                                response.TrySetResult(root);
+                        }
+                    }
+                }
+                catch (Exception)
+                {
+                    // Malformed output leaves any outstanding exchange untrustworthy.
+                }
+                finally
+                {
+                    Fail();
+                }
+            }
+
+            internal void Fail()
+            {
+                lock (gate)
+                {
+                    failed = true;
+                    foreach (var response in pending.Values)
+                        response.TrySetException(new SessionConnectionException());
+                }
+            }
         }
 
-        private static SessionResponse ReadResponse(string line, string requestId, string command,
-            PublicSession current, int? beforeTurn)
+        private static SessionResponse ReadResponse(XElement root, string requestId, string command,
+            PublicSession current, int? beforeTurn, bool recovery)
         {
-            Require(line != null);
-            XElement root;
-            using (XmlDictionaryReader reader = JsonReaderWriterFactory.CreateJsonReader(
-                Utf8.GetBytes(line), XmlDictionaryReaderQuotas.Max))
-                root = XElement.Load(reader, LoadOptions.PreserveWhitespace);
             Dictionary<string, XElement> outer = Object(root, "protocol_version", "request_id", "session_id",
                 "status", "state_version", "payload");
             Require(Number(outer["protocol_version"]) == 1 && Text(outer["request_id"]) == requestId);
@@ -413,6 +623,13 @@ namespace VoiceMystery
                 Object(payload);
                 return null;
             }
+            if (command == "cancel_generation" || command == "cancel_turn")
+            {
+                Require(current != null && Text(outer["session_id"]) == current.Id
+                    && Number(outer["state_version"]) == current.Version);
+                Object(payload);
+                return null;
+            }
             if (command == "get_history")
             {
                 Require(current != null && current.Phase == "INVESTIGATING"
@@ -424,6 +641,30 @@ namespace VoiceMystery
             string[] interpretation = null;
             int? score = null;
             EndingDetails ending = null;
+            string replyText = null;
+            bool recoveredResult = false;
+            if (recovery)
+            {
+                var recoveredState = payload.Element("state");
+                Require(recoveredState != null);
+                var phaseElement = recoveredState.Element("phase");
+                Require(phaseElement != null);
+                string recoveredPhase = Text(phaseElement);
+                if (recoveredPhase == "INVESTIGATING")
+                {
+                    var investigation = Object(payload, "state", "reply_text");
+                    if (!IsType(investigation["reply_text"], "null"))
+                    {
+                        replyText = Text(investigation["reply_text"]);
+                        Require(!String.IsNullOrWhiteSpace(replyText) && TextWithinLimit(replyText, CommittedReplyLimit));
+                    }
+                    payload = investigation["state"];
+                }
+                else if (recoveredPhase == "RESULT")
+                    recoveredResult = true;
+                else
+                    payload = Object(payload, "state")["state"];
+            }
             if (command == "evaluate_deduction")
             {
                 var evaluation = Object(payload, "state", "proposal_id", "interpretation");
@@ -444,7 +685,7 @@ namespace VoiceMystery
                 }
                 payload = evaluation["state"];
             }
-            else if (command == "commit_deduction")
+            else if (command == "commit_deduction" || recoveredResult)
             {
                 var result = Object(payload, "state", "score", "ending");
                 int points = Number(result["score"]);
@@ -454,7 +695,6 @@ namespace VoiceMystery
                 payload = result["state"];
             }
 
-            string replyText = null;
             if (command == "commit_turn")
             {
                 var investigation = Object(payload, "state", "reply_text");
@@ -485,7 +725,18 @@ namespace VoiceMystery
             else
             {
                 Require(current != null && id == current.Id);
-                if (command == "get_state")
+                if (recovery)
+                {
+                    Require(version >= current.Version && turnCount >= current.TurnCount);
+                    Require(phase == current.Phase || (current.Phase == "EVALUATING" && phase == "RESULT"
+                        && version > current.Version));
+                    Require((phase == "RESULT") == (ending != null));
+                    if (phase == "RESULT")
+                        Require(turnCount == current.TurnCount);
+                    if (phase == "INVESTIGATING")
+                        Require((replyText == null) == (turnCount == 0));
+                }
+                else if (command == "get_state")
                     Require(phase == current.Phase && version == current.Version);
                 else
                 {

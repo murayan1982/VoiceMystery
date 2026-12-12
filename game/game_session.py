@@ -32,6 +32,7 @@ _MESSAGES = {
     "invalid_phase": "The operation is unavailable in the current game phase.",
     "proposal_pending": "An investigation proposal is already pending.",
     "proposal_mismatch": "The investigation proposal is not pending.",
+    "cancelled": "The generation request was cancelled.",
     "request_conflict": "The commit request ID was used with different content.",
 }
 _HISTORY_PAGE_SIZE = 20
@@ -202,10 +203,20 @@ class GameSessionManager:
     def evaluate_deduction(
         self, session_id: str, expected_state_version: int, answers: dict[str, str], conversation: "TextConversation",
     ) -> dict:
+        work = self.deduction_work(session_id, expected_state_version, answers, conversation)
+        return self.accept_deduction(session_id, expected_state_version, work())
+
+    def deduction_work(
+        self, session_id: str, expected_state_version: int, answers: dict[str, str], conversation: "TextConversation",
+    ) -> Callable[[], dict]:
         current = self._require_transition(session_id, expected_state_version, ("DEDUCTION",))
         vocabulary = current.scenario["deduction_vocabulary"]
-        interpreted = conversation.analyze_deduction(answers, vocabulary)
+        submitted = dict(answers)
+        return lambda: conversation.analyze_deduction(submitted, vocabulary)
+
+    def accept_deduction(self, session_id: str, expected_state_version: int, interpreted: dict) -> dict:
         current = self._require_transition(session_id, expected_state_version, ("DEDUCTION",))
+        vocabulary = current.scenario["deduction_vocabulary"]
         proposal_id = str(uuid4())
         labels = {
             field: next((item["label"] for item in vocabulary[field] if item["id"] == interpreted[field]), None)
@@ -264,6 +275,17 @@ class GameSessionManager:
         """Return a fresh public snapshot of the active session."""
         return _public_state(self._require_session(session_id))
 
+    def recovery_state(self, session_id: str) -> dict[str, JsonValue]:
+        """Project only confirmed state and the latest display data for its phase."""
+        session = self._require_session(session_id)
+        state = _public_state(session)
+        if session.phase == "RESULT":
+            return json.loads(session.last_deduction_commit.payload_json)
+        recovery = {"state": state}
+        if session.phase == "INVESTIGATING":
+            recovery["reply_text"] = session.conversation_history[-1][1] if session.turn_count else None
+        return recovery
+
     def get_intent_vocabulary(self, session_id: str) -> tuple[dict[str, str], ...]:
         """Project the neutral intent vocabulary for this session's analyzer."""
         return _intent_vocabulary(self._require_session(session_id))
@@ -314,26 +336,55 @@ class GameSessionManager:
     ) -> PreparedInvestigation:
         """Prepare an internal reply and candidates without changing official state."""
         current = self._require_transition(session_id, expected_state_version, ("INVESTIGATING",))
+        def check_current():
+            self._require_transition(session_id, expected_state_version, ("INVESTIGATING",))
+
+        prepared = self._build_investigation(current, question, conversation, check_current)
+        check_current()
+        return prepared
+
+    @staticmethod
+    def _build_investigation(
+        current: _Session, question: str, conversation: "TextConversation", check_current: Callable[[], None],
+    ) -> PreparedInvestigation:
         reply = conversation.refusal_for(question)
         candidates: tuple[str, ...] = ()
         if reply is None:
             snapshot = _public_state(current)
             result = conversation.analyze_intents(snapshot, question, _intent_vocabulary(current))
-            self._require_transition(session_id, expected_state_version, ("INVESTIGATING",))
-            candidates = select_disclosure_candidates(current.scenario, current.clue_state, result.intent_ids)
-            evidence = project_investigation_evidence(current.scenario, current.clue_state, candidates)
+            check_current()
+            candidates, evidence = GameSessionManager._investigation_materials(current, result.intent_ids)
             reply = finalize_reply_text(evidence, conversation.reply_with_materials(snapshot, question, evidence))
+        return PreparedInvestigation(current.session_id, current.state_version, question, reply, candidates)
 
-        self._require_transition(session_id, expected_state_version, ("INVESTIGATING",))
-        return PreparedInvestigation(session_id, expected_state_version, question, reply, candidates)
+    def investigation_input(
+        self, session_id: str, expected_state_version: int,
+    ) -> tuple[dict[str, JsonValue], tuple[dict[str, str], ...]]:
+        current = self._require_transition(session_id, expected_state_version, ("INVESTIGATING",))
+        self._require_no_pending(current)
+        return _public_state(current), _intent_vocabulary(current)
+
+    def investigation_materials(
+        self, session_id: str, expected_state_version: int, intent_ids: tuple[str, ...],
+    ) -> tuple[tuple[str, ...], dict]:
+        current = self._require_transition(session_id, expected_state_version, ("INVESTIGATING",))
+        self._require_no_pending(current)
+        return self._investigation_materials(current, intent_ids)
+
+    @staticmethod
+    def _investigation_materials(current: _Session, intent_ids: tuple[str, ...]) -> tuple[tuple[str, ...], dict]:
+        candidates = select_disclosure_candidates(current.scenario, current.clue_state, intent_ids)
+        return candidates, project_investigation_evidence(current.scenario, current.clue_state, candidates)
 
     def propose_turn(
         self, session_id: str, expected_state_version: int, question: str, conversation: "TextConversation",
     ) -> str:
         current = self._require_transition(session_id, expected_state_version, ("INVESTIGATING",))
         self._require_no_pending(current)
-        prepared = self.prepare_investigation(session_id, expected_state_version, question, conversation)
-        current = self._require_transition(session_id, expected_state_version, ("INVESTIGATING",))
+        return self.accept_turn(self.prepare_investigation(session_id, expected_state_version, question, conversation))
+
+    def accept_turn(self, prepared: PreparedInvestigation) -> str:
+        current = self._require_transition(prepared.session_id, prepared.base_state_version, ("INVESTIGATING",))
         self._require_no_pending(current)
         pending = _PendingTurn(str(uuid4()), prepared)
         self._session = replace(current, pending_turn=pending)

@@ -1,14 +1,19 @@
 """Serve the local game session over UTF-8 JSON Lines."""
 
+from dataclasses import dataclass, field
 import json
+import os
 from pathlib import Path
+from queue import Full, Queue
 import sys
+from threading import Event, Thread
 
 _ROOT = Path(__file__).resolve().parents[1]
 if __package__ in (None, ""):
     sys.path.insert(0, str(_ROOT))
 
 from game.game_session import GameSessionError, GameSessionManager
+from game.investigation_context import PreparedInvestigation, finalize_reply_text
 from game.scenario_schema import ScenarioSchemaError
 from game.scenario_validation import ScenarioValidationError
 from bridge.deduction_analysis import DeductionAnalysisError, valid_answers
@@ -19,7 +24,8 @@ _VERSION = 1
 _KEYS = {"protocol_version", "request_id", "session_id", "expected_state_version", "command", "payload"}
 _COMMANDS = {"new_game", "start_investigation", "investigate", "commit_turn", "cancel_turn",
              "get_state", "get_history", "start_deduction", "return_to_investigation", "close_game", "shutdown",
-             "evaluate_deduction", "cancel_deduction", "commit_deduction"}
+             "evaluate_deduction", "cancel_deduction", "commit_deduction", "cancel_generation"}
+_GENERATION_COMMANDS = {"investigate", "evaluate_deduction"}
 
 
 class _JSONObject(dict):
@@ -51,7 +57,21 @@ def _error(request_id, code):
     return _response(request_id, "error", {"code": code}), False
 
 
-def _handle(manager, line, conversation):
+@dataclass(frozen=True, slots=True)
+class _Generation:
+    request_id: str
+    session_id: str
+    version: int
+    command: str
+    cancelled: Event = field(default_factory=Event)
+
+    def check_cancelled(self):
+        if self.cancelled.is_set():
+            raise GameSessionError("cancelled")
+
+
+def _handle(controller, line):
+    manager = controller.manager
     try:
         data = json.loads(line.decode("utf-8"), object_pairs_hook=_JSONObject)
     except (ValueError, RecursionError):
@@ -78,6 +98,12 @@ def _handle(manager, line, conversation):
     if command == "investigate":
         if payload.keys() != {"text"} or not valid_question(payload["text"]):
             return _error(request_id, "invalid_request")
+    elif command == "get_state":
+        if payload and (payload.keys() != {"recover"} or payload["recover"] is not True):
+            return _error(request_id, "invalid_request")
+    elif command == "cancel_generation":
+        if payload.keys() != {"target_request_id"} or not _identifier(payload["target_request_id"]):
+            return _error(request_id, "invalid_request")
     elif command == "get_history":
         if payload.keys() != {"before_turn"}:
             return _error(request_id, "invalid_request")
@@ -101,6 +127,8 @@ def _handle(manager, line, conversation):
         return _error(request_id, "invalid_request")
 
     try:
+        if request_id in controller.generation_ids:
+            return _error(request_id, "request_conflict")
         if command not in ("commit_turn", "commit_deduction"):
             manager.reject_committed_request_reuse(request_id)
         if command == "shutdown":
@@ -108,16 +136,17 @@ def _handle(manager, line, conversation):
         if command == "get_history":
             history = manager.get_history(session_id, expected, payload["before_turn"])
             return _response(request_id, "ok", history, session_id, expected), False
-        if command == "investigate":
-            proposal_id = manager.propose_turn(session_id, expected, payload["text"], conversation)
-            return _response(request_id, "proposed", {"proposal_id": proposal_id}, session_id, expected), False
-        if command in ("commit_turn", "commit_deduction", "evaluate_deduction"):
-            if command == "commit_turn":
-                result = manager.commit_turn(session_id, expected, payload["proposal_id"], request_id)
-            elif command == "commit_deduction":
-                result = manager.commit_deduction(session_id, expected, payload["proposal_id"], request_id)
-            else:
-                result = manager.evaluate_deduction(session_id, expected, payload, conversation)
+        if command in _GENERATION_COMMANDS:
+            return controller.start_generation(request_id, session_id, expected, command, payload), False
+        if command == "cancel_generation":
+            controller.cancel_generation(session_id, expected, payload["target_request_id"])
+            return _response(request_id, "ok", {}, session_id, expected), False
+        if command == "get_state" and payload:
+            recovery = manager.recovery_state(session_id)
+            return _response(request_id, "ok", recovery, session_id, recovery["state"]["state_version"]), False
+        if command in ("commit_turn", "commit_deduction"):
+            commit = manager.commit_turn if command == "commit_turn" else manager.commit_deduction
+            result = commit(session_id, expected, payload["proposal_id"], request_id)
             state = result["state"]
             return _response(request_id, "ok", result, state["session_id"], state["state_version"]), False
         if command == "cancel_turn":
@@ -143,23 +172,183 @@ def _handle(manager, line, conversation):
         return _error(request_id, error.code)
     except Exception:
         return _error(request_id, "internal_error")
+    if command in ("new_game", "close_game", "return_to_investigation"):
+        controller.invalidate_generation()
+        if command != "return_to_investigation":
+            controller.generation_ids.clear()
     return _response(request_id, "ok", state, state["session_id"], state["state_version"]), False
 
 
+class _Controller:
+    """Own session state and IPC output on one thread."""
+
+    def __init__(self, conversation, events):
+        self.manager = GameSessionManager()
+        self.conversation = conversation
+        self.active = None
+        self.generation_ids = set()
+        self.cancelled_response = None
+        self.events = events
+        self.jobs = Queue(maxsize=1)
+        self.stopping = Event()
+        self.worker = Thread(target=self.run_worker, daemon=True)
+        self.worker.start()
+
+    def start_generation(self, request_id, session_id, version, command, payload):
+        generation = _Generation(request_id, session_id, version, command)
+        if command == "investigate":
+            snapshot, vocabulary = self.manager.investigation_input(session_id, version)
+            question, conversation = payload["text"], self.conversation
+
+            def work():
+                refusal = conversation.refusal_for(question)
+                intents = () if refusal is not None else conversation.analyze_intents(
+                    snapshot, question, vocabulary,
+                ).intent_ids
+                return snapshot, question, refusal, intents
+        else:
+            work = self.manager.deduction_work(session_id, version, payload, self.conversation)
+        if self.active is not None:
+            raise GameSessionError("proposal_pending")
+        try:
+            self.jobs.put_nowait((generation, command, work))
+        except Full:
+            return _error(request_id, "generation_busy")[0]
+        self.active = generation
+        self.generation_ids.add(request_id)
+        return None
+
+    def run_worker(self):
+        # Run provider calls serially even if an outstanding call cannot be physically interrupted.
+        while not self.stopping.is_set():
+            job = self.jobs.get()
+            if job is None:
+                return
+            generation, stage, work = job
+            result, code = None, None
+            try:
+                generation.check_cancelled()
+                result = work()
+            except (TextConversationError, DeductionAnalysisError, GameSessionError) as error:
+                code = error.code
+            except Exception:
+                code = "internal_error"
+            self.events.put(("completion", (generation, stage, result, code)))
+
+    def stop(self):
+        self.invalidate_generation()
+        self.stopping.set()
+        try:
+            self.jobs.put_nowait(None)
+        except Full:
+            pass
+
+    def cancel_generation(self, session_id, version, request_id):
+        state = self.manager.get_state(session_id)
+        if state["state_version"] != version:
+            raise GameSessionError("state_conflict")
+        active = self.active
+        if (active is None or active.request_id != request_id or
+                active.session_id != session_id or active.version != version):
+            raise GameSessionError("proposal_mismatch")
+        self.invalidate_generation()
+
+    def invalidate_generation(self):
+        if self.active is not None:
+            active, self.active = self.active, None
+            active.cancelled.set()
+            self.cancelled_response = _error(active.request_id, "cancelled")[0]
+
+    def complete(self, generation, stage, value, code):
+        if generation is not self.active or generation.cancelled.is_set():
+            return None
+        self.active = None
+        request_id, session_id, version = generation.request_id, generation.session_id, generation.version
+        try:
+            state = self.manager.get_state(session_id)
+            if state["state_version"] != version:
+                raise GameSessionError("state_conflict")
+            if code is not None:
+                return _error(request_id, code)[0]
+            if stage == "investigate":
+                snapshot, question, refusal, intent_ids = value
+                if refusal is None:
+                    # Resolve disclosure on the state owner before passing allowed material to the worker.
+                    candidates, evidence = self.manager.investigation_materials(session_id, version, intent_ids)
+                    conversation = self.conversation
+
+                    def reply_work():
+                        reply = conversation.reply_with_materials(snapshot, question, evidence)
+                        return PreparedInvestigation(session_id, version, question,
+                                                     finalize_reply_text(evidence, reply), candidates)
+
+                    self.jobs.put_nowait((generation, "reply", reply_work))
+                    self.active = generation
+                    return None
+                value = PreparedInvestigation(session_id, version, question, refusal, ())
+            if generation.command == "investigate":
+                proposal_id = self.manager.accept_turn(value)
+                return _response(request_id, "proposed", {"proposal_id": proposal_id}, session_id, version)
+            result = self.manager.accept_deduction(session_id, version, value)
+            return _response(request_id, "ok", result, session_id, result["state"]["state_version"])
+        except GameSessionError as error:
+            return _error(request_id, error.code)[0]
+        except Exception:
+            return _error(request_id, "internal_error")[0]
+
+
+def _read_requests(events):
+    # Raw reads avoid holding CPython's buffered stdin lock during a shutdown with stdin still open.
+    pending = bytearray()
+    try:
+        while chunk := os.read(sys.stdin.fileno(), 65536):
+            pending.extend(chunk)
+            while (end := pending.find(b"\n")) >= 0:
+                events.put(("request", bytes(pending[:end])))
+                del pending[:end + 1]
+        if pending:
+            events.put(("request", bytes(pending)))
+    except OSError:
+        pass
+    finally:
+        events.put(("eof", None))
+
+
+def _write_response(output, response):
+    encoded = json.dumps(response, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    output.write(encoded + b"\n")
+    output.flush()
+
+
 def main(conversation=None):
-    manager = GameSessionManager()
+    # The framework can redirect process-wide stdout while the controller is sending.
+    output = sys.stdout.buffer
     if conversation is None:
         conversation = TextConversation(FrameworkTextProvider())
+    events = Queue()
+    controller = _Controller(conversation, events)
+    Thread(target=_read_requests, args=(events,), daemon=True).start()
     try:
-        for line in sys.stdin.buffer:
-            response, shutdown = _handle(manager, line, conversation)
-            encoded = json.dumps(response, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-            sys.stdout.buffer.write(encoded + b"\n")
-            sys.stdout.buffer.flush()
+        while True:
+            event, value = events.get()
+            if event == "eof":
+                break
+            shutdown = False
+            if event == "request":
+                response, shutdown = _handle(controller, value)
+            else:
+                response = controller.complete(*value)
+            if response is not None:
+                _write_response(output, response)
+            if controller.cancelled_response is not None:
+                _write_response(output, controller.cancelled_response)
+                controller.cancelled_response = None
             if shutdown:
                 break
     except OSError:
         return 1
+    finally:
+        controller.stop()
     return 0
 
 
