@@ -9,13 +9,24 @@ namespace VoiceMystery
 {
     internal static class ReplyPlayback
     {
-        internal static async Task PlayAsync(byte[] wav, Task stop, Func<bool> isCurrent, Action playing)
+        internal static async Task PlayAsync(byte[] wav, Task stop, Func<bool> isCurrent, Action playing,
+            Action<Action> registerStop)
         {
             if (!isCurrent())
                 return;
             string path = Path.Combine(Path.GetTempPath(), "VoiceMystery-playback-" + Guid.NewGuid().ToString("N") + ".wav");
             bool ownsFile = false;
             var player = new MediaPlayer();
+            bool playerClosed = false;
+            Action closePlayer = () =>
+            {
+                if (!playerClosed)
+                {
+                    player.Close();
+                    playerClosed = true;
+                }
+            };
+            registerStop(closePlayer);
             ExceptionDispatchInfo failure = null;
             var finished = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             try
@@ -60,7 +71,8 @@ namespace VoiceMystery
             {
                 failure = ExceptionDispatchInfo.Capture(error);
             }
-            player.Close();
+            registerStop(null);
+            closePlayer();
             if (ownsFile)
                 await DeleteAsync(path);
             if (failure != null)

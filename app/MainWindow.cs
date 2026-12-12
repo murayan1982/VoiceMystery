@@ -41,9 +41,14 @@ namespace VoiceMystery
         private Button speakReply, stopSpeech;
         private TaskCompletionSource<bool> speechCancellation;
         private Task speechTask;
+        private Action stopReplyPlayback;
         private TextBox questionDraft;
         private Button sendQuestion;
-        private Button startRecording, stopRecording, cancelRecording;
+        private Button startRecording, stopRecording, cancelRecording, pushToTalk;
+        private TextBlock latestReplyView;
+        private StackPanel evidenceView;
+        private enum PttInput { None, Mouse, Space }
+        private PttInput pttInput;
         private readonly RecordingCapture recording = new RecordingCapture(new WinMmWaveInput());
         private readonly DispatcherTimer recordingTimer = new DispatcherTimer
         {
@@ -123,6 +128,7 @@ namespace VoiceMystery
                     || recordingElapsed.Elapsed >= TimeSpan.FromSeconds(WaveRecording.LimitSeconds)))
                     FinishRecording();
             };
+            Deactivated += (sender, args) => CancelPttHold();
             Closing += OnClosing;
             UpdateDiagnostics();
             ShowTitle();
@@ -183,7 +189,9 @@ namespace VoiceMystery
             voiceControls.Children.Add(speakReply);
             voiceControls.Children.Add(stopSpeech);
             InsertContent(voiceControls);
-            InsertContent(DraftPanel(latestReply, evidence));
+            latestReplyView = latestReply;
+            evidenceView = evidence;
+            InsertContent(DraftPanel());
             AddAction("会話履歴", "OpenHistory", OpenHistory, false);
             AddAction("最終推理へ", "StartDeduction", StartDeduction, true);
             AddReturnAction();
@@ -234,7 +242,8 @@ namespace VoiceMystery
                     return;
                 }
                 await ReplyPlayback.PlayAsync(wav, cancellation.Task,
-                    () => IsCurrentSpeech(owner, cancellation), () => SetStatus("読み上げ中です…"));
+                    () => IsCurrentSpeech(owner, cancellation), () => SetStatus("読み上げ中です…"),
+                    stop => stopReplyPlayback = stop);
                 if (IsCurrentSpeech(owner, cancellation))
                     SetStatus("");
             }
@@ -262,6 +271,8 @@ namespace VoiceMystery
         {
             if (speechCancellation != null && speechCancellation.TrySetResult(true))
             {
+                if (stopReplyPlayback != null)
+                    stopReplyPlayback();
                 if (showStatus)
                     SetStatus("読み上げを停止しました。");
                 UpdateDraftControls();
@@ -462,6 +473,13 @@ namespace VoiceMystery
 
         protected override void OnPreviewKeyDown(KeyEventArgs args)
         {
+            if (args.Key == Key.Escape && pttInput != PttInput.None)
+            {
+                args.Handled = true;
+                CancelPttHold();
+                return;
+            }
+
             if (args.Key == Key.L && Keyboard.Modifiers == ModifierKeys.Control && questionDraft != null)
             {
                 args.Handled = true;
@@ -664,7 +682,7 @@ namespace VoiceMystery
             }
         }
 
-        private StackPanel DraftPanel(TextBlock latestReply, StackPanel evidence)
+        private StackPanel DraftPanel()
         {
             var panel = new StackPanel { Margin = new Thickness(0, 22, 0, 0) };
             var heading = Label("質問の下書き", 20, AccentBrush);
@@ -699,22 +717,8 @@ namespace VoiceMystery
                 {
                     SessionResponse response = await WithGenerationCancellation(
                         (cancellation, ended) => client.InvestigateAsync(session, question, cancellation, ended));
-                    if (closing)
-                        return;
-                    if (response == null || response.ReplyText == null)
-                    {
-                        if (response != null)
-                            SetSession(response.State);
-                        SetStatus("質問は確定されませんでした。下書きを保持しています。");
-                        return;
-                    }
-                    SetSession(response.State);
-                    PopulateEvidence(evidence);
-                    latestInvestigationReply = response.ReplyText;
-                    latestReply.Text = latestInvestigationReply;
-                    latestReply.Visibility = Visibility.Visible;
-                    input.Clear();
-                    SetStatus("");
+                    if (ShowConfirmedReply(response))
+                        input.Clear();
                 });
             };
             sendQuestion = send;
@@ -724,6 +728,8 @@ namespace VoiceMystery
             cancelRecording = CreateAction("取消", "CancelRecording", CancelRecording, false);
             controls.Children.Add(startRecording);
             controls.Children.Add(stopRecording);
+            pushToTalk = CreatePushToTalkButton();
+            controls.Children.Add(pushToTalk);
             controls.Children.Add(cancelRecording);
             draftNotice = Label("質問は1,000文字以内で入力してください。", 16, StatusBrush);
             draftNotice.VerticalAlignment = VerticalAlignment.Center;
@@ -734,6 +740,97 @@ namespace VoiceMystery
             panel.Children.Add(recordingNotice);
             UpdateDraftControls();
             return panel;
+        }
+
+        private bool ShowConfirmedReply(SessionResponse response)
+        {
+            if (closing)
+                return false;
+            if (response != null)
+                SetSession(response.State);
+            if (response == null || response.ReplyText == null)
+            {
+                SetStatus("質問は確定されませんでした。下書きを保持しています。");
+                return false;
+            }
+            PopulateEvidence(evidenceView);
+            latestInvestigationReply = response.ReplyText;
+            latestReplyView.Text = latestInvestigationReply;
+            latestReplyView.Visibility = Visibility.Visible;
+            SetStatus("");
+            return true;
+        }
+
+        private Button CreatePushToTalkButton()
+        {
+            var button = CreateAction("押して話す", "PushToTalk", () => { }, false);
+            button.PreviewMouseLeftButtonDown += (sender, args) =>
+            {
+                args.Handled = true;
+                if (pttInput != PttInput.None || !button.IsEnabled)
+                    return;
+                button.Focus();
+                if (button.CaptureMouse())
+                    StartPttHold(PttInput.Mouse);
+            };
+            button.PreviewMouseLeftButtonUp += (sender, args) =>
+            {
+                if (pttInput == PttInput.Mouse)
+                {
+                    args.Handled = true;
+                    FinishRecording();
+                }
+            };
+            button.LostMouseCapture += (sender, args) =>
+            {
+                if (pttInput == PttInput.Mouse && !button.IsMouseCaptured)
+                    CancelPttHold();
+            };
+            button.PreviewKeyDown += (sender, args) =>
+            {
+                if (args.Key != Key.Space)
+                    return;
+                args.Handled = true;
+                if (button.IsKeyboardFocused && !args.IsRepeat && pttInput == PttInput.None && button.IsEnabled)
+                    StartPttHold(PttInput.Space);
+            };
+            button.PreviewKeyUp += (sender, args) =>
+            {
+                if (args.Key == Key.Space)
+                {
+                    args.Handled = true;
+                    if (pttInput == PttInput.Space)
+                        FinishRecording();
+                }
+            };
+            button.LostKeyboardFocus += (sender, args) =>
+            {
+                if (pttInput == PttInput.Space)
+                    CancelPttHold();
+            };
+            return button;
+        }
+
+        private void StartPttHold(PttInput input)
+        {
+            pttInput = input;
+            if (!TryStartRecording("録音中です。離すと文字起こしを始めます。"))
+                EndPttHold();
+        }
+
+        private void CancelPttHold()
+        {
+            if (pttInput != PttInput.None)
+                CancelRecording();
+        }
+
+        private bool EndPttHold()
+        {
+            PttInput held = pttInput;
+            pttInput = PttInput.None;
+            if (held == PttInput.Mouse && pushToTalk.IsMouseCaptured)
+                pushToTalk.ReleaseMouseCapture();
+            return held != PttInput.None;
         }
 
         private void UpdateDraftControls()
@@ -751,7 +848,9 @@ namespace VoiceMystery
             if (startRecording != null)
             {
                 startRecording.IsEnabled = idle && sttCancellation == null && recording.CanStart;
-                stopRecording.IsEnabled = !closing && recording.IsRecording;
+                stopRecording.IsEnabled = !closing && recording.IsRecording && pttInput == PttInput.None;
+                pushToTalk.IsEnabled = !closing && ((idle && sttCancellation == null && recording.CanStart)
+                    || (recording.IsRecording && pttInput != PttInput.None));
                 cancelRecording.IsEnabled = !closing && (recording.IsRecording
                     || (sttCancellation != null && !sttCancellation.Task.IsCompleted));
             }
@@ -775,8 +874,14 @@ namespace VoiceMystery
 
         private void StartRecording()
         {
-            if (!startRecording.IsEnabled || closing || !recording.CanStart)
-                return;
+            if (startRecording.IsEnabled)
+                TryStartRecording("録音中です。停止または取消ができます。");
+        }
+
+        private bool TryStartRecording(string message)
+        {
+            if (closing || activeOperation != null || historyView != null || !recording.CanStart)
+                return false;
             try
             {
                 StopSpeech();
@@ -784,13 +889,14 @@ namespace VoiceMystery
                 recordingElapsed.Restart();
                 recordingTimer.Start();
                 actions.IsEnabled = false;
-                SetStatus("録音中です。停止または取消ができます。");
+                SetStatus(message);
             }
             catch (InvalidOperationException)
             {
                 SetRecordingStatus("マイクを使用できませんでした。");
             }
             RefreshRecordingControls();
+            return recording.IsRecording;
         }
 
         private void RefreshRecordingControls()
@@ -804,6 +910,7 @@ namespace VoiceMystery
 
         private void CancelRecording()
         {
+            EndPttHold();
             if (recording.Cancel())
             {
                 recordingElapsed.Stop();
@@ -820,6 +927,7 @@ namespace VoiceMystery
             // Both the button and the limit run on the dispatcher and consume the same capture.
             if (!recording.IsRecording)
                 return;
+            bool submitVoiceQuestion = EndPttHold();
             byte[] wav = null;
             try
             {
@@ -849,6 +957,7 @@ namespace VoiceMystery
             sttCancellation = cancellation;
             BeginOperation("文字起こし中です…", async () =>
             {
+                bool submittingQuestion = false;
                 try
                 {
                     string text = cancellation.Task.IsCompleted
@@ -860,11 +969,33 @@ namespace VoiceMystery
                         SetRecordingStatus("文字起こしを取り消しました。");
                         return;
                     }
-                    draft.Text += (draft.Text.Length == 0 ? "" : Environment.NewLine) + text;
-                    SetStatus("下書きに追記しました。内容を確認して送信できます。");
+                    if (!SessionClient.TextWithinLimit(text, 1000))
+                    {
+                        SetRecordingStatus("文字起こしが質問の上限を超えました。");
+                        return;
+                    }
+                    if (submitVoiceQuestion)
+                    {
+                        SetStatus("返信を待っています…");
+                        submittingQuestion = true;
+                        SessionResponse response = await client.InvestigateAsync(owner, text, cancellation.Task, () =>
+                        {
+                            // The next step commits the verified proposal. Cancellation is available up to this point.
+                            sttCancellation = null;
+                            UpdateDraftControls();
+                        });
+                        ShowConfirmedReply(response);
+                    }
+                    else
+                    {
+                        draft.Text += (draft.Text.Length == 0 ? "" : Environment.NewLine) + text;
+                        SetStatus("下書きに追記しました。内容を確認して送信できます。");
+                    }
                 }
                 catch (SessionRejectedException error)
                 {
+                    if (submittingQuestion)
+                        throw;
                     if (!closing)
                         SetRecordingStatus(error.Code == "stt_timeout"
                             ? "文字起こしがタイムアウトしました。"

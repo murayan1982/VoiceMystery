@@ -371,7 +371,10 @@ class _Controller:
                         ResultStatus.TIMEOUT: "stt_timeout",
                         ResultStatus.PROVIDER_ERROR: "stt_failed",
                     }[value.status])[0]
-                if not valid_question(value.value):
+                if not valid_question(value.value) or any(
+                    (ord(char) < 0x20 and char not in "\t\n\r") or char in "\ufffe\uffff"
+                    for char in value.value
+                ):
                     return _error(request_id, "stt_failed")[0]
                 return _response(request_id, "ok", {"transcript": value.value.strip()}, session_id, version)
             if stage == "investigate":

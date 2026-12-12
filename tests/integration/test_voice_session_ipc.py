@@ -34,6 +34,8 @@ class Provider:
         status, value = {
             "success": (ResultStatus.SUCCESS, "日本語の文字起こし"),
             "empty": (ResultStatus.SUCCESS, "   "),
+            "oversize": (ResultStatus.SUCCESS, "あ" * 1001),
+            "invalid": (ResultStatus.SUCCESS, "invalid\\x00text"),
             "error": (ResultStatus.PROVIDER_ERROR, None),
             "timeout": (ResultStatus.TIMEOUT, None),
         }[result]
@@ -97,7 +99,8 @@ class VoiceSessionIPCTests(_SessionIPCProcess):
 
     def test_empty_failure_and_timeout_cleanup_allow_retry(self):
         state = self._start()
-        for outcome, code in (("empty", "stt_failed"), ("error", "stt_failed"), ("timeout", "stt_timeout")):
+        for outcome, code in (("empty", "stt_failed"), ("oversize", "stt_failed"), ("invalid", "stt_failed"),
+                              ("error", "stt_failed"), ("timeout", "stt_timeout")):
             (self.worker_directory / "stt_result").write_text(outcome)
             request = self._audio(state)
             self._assert_error(self._send(request), code, request["request_id"])
