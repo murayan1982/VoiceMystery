@@ -18,7 +18,7 @@ $references = @(
     'WPF\WindowsBase.dll', 'WPF\PresentationCore.dll', 'WPF\PresentationFramework.dll',
     'System.Xaml.dll', 'System.Web.Extensions.dll', 'System.Runtime.Serialization.dll', 'System.Xml.Linq.dll'
 ) | ForEach-Object { '/reference:' + (Join-Path $framework $_) }
-$sources = @('Program.cs', 'MainWindow.cs', 'SessionClient.cs', 'WaveRecording.cs') | ForEach-Object { Join-Path $source $_ }
+$sources = @('Program.cs', 'MainWindow.cs', 'SessionClient.cs', 'WaveRecording.cs', 'ReplyPlayback.cs') | ForEach-Object { Join-Path $source $_ }
 
 & $compiler /nologo /target:winexe /langversion:5 /codepage:65001 "/out:$output" @references @sources
 if ($LASTEXITCODE -ne 0) {

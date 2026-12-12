@@ -38,6 +38,9 @@ namespace VoiceMystery
         private readonly string[] deductionDraft = new string[DeductionLabels.Length];
         private string suspendedQuestion;
         private string latestInvestigationReply;
+        private Button speakReply, stopSpeech;
+        private TaskCompletionSource<bool> speechCancellation;
+        private Task speechTask;
         private TextBox questionDraft;
         private Button sendQuestion;
         private Button startRecording, stopRecording, cancelRecording;
@@ -174,10 +177,95 @@ namespace VoiceMystery
             latestReply.Margin = new Thickness(0, 20, 0, 0);
             AutomationProperties.SetAutomationId(latestReply, "LatestReply");
             InsertContent(latestReply);
+            var voiceControls = new WrapPanel();
+            speakReply = CreateAction("読み上げ", "SpeakReply", SpeakReply, false);
+            stopSpeech = CreateAction("停止", "StopSpeech", () => StopSpeech(true), false);
+            voiceControls.Children.Add(speakReply);
+            voiceControls.Children.Add(stopSpeech);
+            InsertContent(voiceControls);
             InsertContent(DraftPanel(latestReply, evidence));
             AddAction("会話履歴", "OpenHistory", OpenHistory, false);
             AddAction("最終推理へ", "StartDeduction", StartDeduction, true);
             AddReturnAction();
+        }
+
+        private async void SpeakReply()
+        {
+            if (!speakReply.IsEnabled)
+                return;
+            PublicSession owner = session;
+            var cancellation = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            speechCancellation = cancellation;
+            SetStatus("読み上げ音声を生成しています…");
+            UpdateDraftControls();
+            speechTask = PlayReplyAsync(owner, cancellation);
+            try { await speechTask; }
+            finally
+            {
+                speechTask = null;
+                speechCancellation = null;
+                UpdateDraftControls();
+            }
+        }
+
+        private bool IsCurrentSpeech(PublicSession owner, TaskCompletionSource<bool> cancellation)
+        {
+            return !cancellation.Task.IsCompleted && OwnsSpeechView(owner, cancellation);
+        }
+
+        private bool OwnsSpeechView(PublicSession owner, TaskCompletionSource<bool> cancellation)
+        {
+            return !closing && ReferenceEquals(speechCancellation, cancellation)
+                && session != null && session.Id == owner.Id && session.Version == owner.Version
+                && session.TurnCount == owner.TurnCount && session.Phase == "INVESTIGATING"
+                && questionDraft != null && historyView == null && !recording.IsRecording;
+        }
+
+        private async Task PlayReplyAsync(PublicSession owner, TaskCompletionSource<bool> cancellation)
+        {
+            try
+            {
+                byte[] wav = await client.SynthesizeLatestAsync(owner, cancellation.Task);
+                if (!IsCurrentSpeech(owner, cancellation))
+                    return;
+                if (wav == null)
+                {
+                    SetStatus("読み上げを取り消しました。");
+                    return;
+                }
+                await ReplyPlayback.PlayAsync(wav, cancellation.Task,
+                    () => IsCurrentSpeech(owner, cancellation), () => SetStatus("読み上げ中です…"));
+                if (IsCurrentSpeech(owner, cancellation))
+                    SetStatus("");
+            }
+            catch (SessionRejectedException error)
+            {
+                if (IsCurrentSpeech(owner, cancellation))
+                    SetStatus(error.Code == "tts_timeout"
+                        ? "読み上げ音声の生成がタイムアウトしました。もう一度試せます。"
+                        : "読み上げ音声を取得できませんでした。テキストで調査を続けられます。");
+            }
+            catch (SessionConnectionException)
+            {
+                // A pending navigation or question owns its own connection recovery.
+                if (activeOperation == null && OwnsSpeechView(owner, cancellation))
+                    ShowConnectionRestart();
+            }
+            catch (Exception)
+            {
+                if (IsCurrentSpeech(owner, cancellation))
+                    SetStatus("読み上げができませんでした。テキストで調査を続けられます。");
+            }
+        }
+
+        private void StopSpeech(bool showStatus = false)
+        {
+            if (speechCancellation != null && speechCancellation.TrySetResult(true))
+            {
+                if (showStatus)
+                    SetStatus("読み上げを停止しました。");
+                UpdateDraftControls();
+            }
         }
 
         private void StartDeduction()
@@ -653,6 +741,13 @@ namespace VoiceMystery
             if (questionDraft == null || sendQuestion == null)
                 return;
             bool idle = activeOperation == null && !closing && historyView == null && !recording.IsRecording;
+            if (speakReply != null)
+            {
+                speakReply.IsEnabled = idle && speechCancellation == null && session != null
+                    && session.Phase == "INVESTIGATING" && session.TurnCount > 0
+                    && !String.IsNullOrWhiteSpace(latestInvestigationReply);
+                stopSpeech.IsEnabled = !closing && speechCancellation != null && !speechCancellation.Task.IsCompleted;
+            }
             if (startRecording != null)
             {
                 startRecording.IsEnabled = idle && sttCancellation == null && recording.CanStart;
@@ -684,6 +779,7 @@ namespace VoiceMystery
                 return;
             try
             {
+                StopSpeech();
                 recording.Start();
                 recordingElapsed.Restart();
                 recordingTimer.Start();
@@ -888,6 +984,7 @@ namespace VoiceMystery
         {
             if (closing || activeOperation != null || recording.IsRecording)
                 return;
+            StopSpeech();
             actions.IsEnabled = false;
             SetStatus(message);
             activeOperation = PerformOperationAsync(operation);
@@ -914,7 +1011,13 @@ namespace VoiceMystery
             await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
             if (closing)
                 return;
-            try { await operation(); }
+            try
+            {
+                if (speechTask != null)
+                    await speechTask;
+                if (!closing)
+                    await operation();
+            }
             catch (SessionRejectedException error)
             {
                 if (!closing)
@@ -927,13 +1030,17 @@ namespace VoiceMystery
             }
             catch (Exception)
             {
-                SetSession(null);
-                if (!closing)
-                {
-                    ShowTitle();
-                    SetStatus("ゲームとの接続が切れました。ニューゲームからもう一度お試しください。");
-                }
+                ShowConnectionRestart();
             }
+        }
+
+        private void ShowConnectionRestart()
+        {
+            if (closing)
+                return;
+            SetSession(null);
+            ShowTitle();
+            SetStatus("ゲームとの接続が切れました。ニューゲームからもう一度お試しください。");
         }
 
         private async void OnClosing(object sender, CancelEventArgs args)
@@ -945,6 +1052,7 @@ namespace VoiceMystery
                 return;
 
             closing = true;
+            StopSpeech();
             CancelRecording();
             UpdateDiagnostics();
             if (generationCancellation != null)
@@ -962,6 +1070,8 @@ namespace VoiceMystery
                 while (recording.IsReleasing)
                     await Task.Delay(RecordingCapture.ReleaseIntervalMilliseconds);
                 Task pending = activeOperation;
+                if (speechTask != null)
+                    pending = pending == null ? speechTask : Task.WhenAll(pending, speechTask);
                 int remaining = Math.Max(0, 2000 - (int)timer.ElapsedMilliseconds);
                 if (pending != null)
                     await Task.WhenAny(pending, Task.Delay(remaining));

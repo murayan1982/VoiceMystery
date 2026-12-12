@@ -20,7 +20,7 @@ from game.scenario_validation import ScenarioValidationError
 from bridge.deduction_analysis import DeductionAnalysisError, valid_answers
 from bridge.text_conversation import FrameworkTextProvider, TextConversation, TextConversationError, valid_question
 
-from bridge.provider_contract import ResultStatus
+from bridge.provider_contract import FakeAudioRef, ResultStatus
 from bridge.voice_audio import MAX_FRAMES, validate_recording
 
 _MAX_WAV_BYTES = MAX_FRAMES * 2 + 4096
@@ -32,8 +32,8 @@ _VERSION = 1
 _KEYS = {"protocol_version", "request_id", "session_id", "expected_state_version", "command", "payload"}
 _COMMANDS = {"new_game", "start_investigation", "investigate", "commit_turn", "cancel_turn",
              "get_state", "get_history", "start_deduction", "return_to_investigation", "close_game", "shutdown",
-             "evaluate_deduction", "cancel_deduction", "commit_deduction", "cancel_generation", "transcribe"}
-_GENERATION_COMMANDS = {"investigate", "evaluate_deduction", "transcribe"}
+             "evaluate_deduction", "cancel_deduction", "commit_deduction", "cancel_generation", "transcribe", "synthesize"}
+_GENERATION_COMMANDS = {"investigate", "evaluate_deduction", "transcribe", "synthesize"}
 
 
 class _JSONObject(dict):
@@ -73,6 +73,7 @@ class _Generation:
     command: str
     cancelled: Event = field(default_factory=Event)
     audio: object | None = None
+    turn: int | None = None
 
     def check_cancelled(self):
         if self.cancelled.is_set():
@@ -106,6 +107,9 @@ def _handle(controller, line):
         return _error(request_id, "invalid_request")
     if command == "investigate":
         if payload.keys() != {"text"} or not valid_question(payload["text"]):
+            return _error(request_id, "invalid_request")
+    elif command == "synthesize":
+        if payload.keys() != {"turn"} or type(payload["turn"]) is not int or payload["turn"] <= 0:
             return _error(request_id, "invalid_request")
     elif command == "transcribe":
         if (payload.keys() != {"wav_base64"} or not isinstance(payload["wav_base64"], str)
@@ -185,6 +189,8 @@ def _handle(controller, line):
         return _error(request_id, error.code)
     except Exception:
         return _error(request_id, "internal_error")
+    if command == "start_deduction" and controller.active is not None and controller.active.command == "synthesize":
+        controller.invalidate_generation()
     if command in ("new_game", "close_game", "return_to_investigation"):
         controller.invalidate_generation()
         if command != "return_to_investigation":
@@ -195,10 +201,11 @@ def _handle(controller, line):
 class _Controller:
     """Own session state and IPC output on one thread."""
 
-    def __init__(self, conversation, events, voice=None):
+    def __init__(self, conversation, events, voice=None, resolve_test_audio=None):
         self.manager = GameSessionManager()
         self.conversation = conversation
         self.voice = voice
+        self.resolve_test_audio = resolve_test_audio
         self.active = None
         self.generation_ids = set()
         self.cancelled_response = None
@@ -210,8 +217,26 @@ class _Controller:
 
     def start_generation(self, request_id, session_id, version, command, payload):
         if self.active is not None:
-            raise GameSessionError("proposal_pending")
+            if (self.active.command == "synthesize" and command in ("investigate", "transcribe")
+                    and (session_id, version) == (self.active.session_id, self.active.version)):
+                self.invalidate_generation()
+            else:
+                raise GameSessionError("proposal_pending")
         audio = None
+        turn = None
+        if command == "synthesize":
+            turn = payload["turn"]
+            history = self.manager.get_history(session_id, version)["entries"]
+            if not history or history[-1]["turn"] != turn:
+                raise GameSessionError("state_conflict")
+            if self.voice is None:
+                return _error(request_id, "tts_unavailable")[0]
+            audio = self.voice.synthesize(history[-1]["reply"])
+            generation = _Generation(request_id, session_id, version, command, audio=audio, turn=turn)
+            self.active = generation
+            self.generation_ids.add(request_id)
+            Thread(target=self._await_speech, args=(generation,), daemon=True).start()
+            return None
         if command == "transcribe":
             self.manager.investigation_input(session_id, version)
             try:
@@ -247,6 +272,36 @@ class _Controller:
         self.active = generation
         self.generation_ids.add(request_id)
         return None
+
+    def _await_speech(self, generation):
+        # Waiting and resolving fixture audio must not block the session controller.
+        try:
+            result = generation.audio.result()
+            if result.status is not ResultStatus.SUCCESS:
+                code = {
+                    ResultStatus.CANCELLED: "cancelled",
+                    ResultStatus.TIMEOUT: "tts_timeout",
+                    ResultStatus.PROVIDER_ERROR: "tts_failed",
+                }[result.status]
+                self.events.put(("completion", (generation, "synthesize", None, code)))
+                return
+            if (not self.voice.is_current(result.request_id) or result.request_id != generation.audio.request_id
+                    or generation.cancelled.is_set()):
+                raise GameSessionError("cancelled")
+            if not isinstance(result.value, FakeAudioRef) or self.resolve_test_audio is None:
+                # A real FW artifact is opaque until an approved resolver is available.
+                self.events.put(("completion", (generation, "synthesize", None, "tts_unavailable")))
+                return
+            wav = self.resolve_test_audio(result.value)
+            if not isinstance(wav, bytes) or len(wav) > _MAX_WAV_BYTES:
+                raise ValueError
+            validate_recording(wav)
+            payload = {"turn": generation.turn, "wav_base64": base64.b64encode(wav).decode("ascii")}
+            self.events.put(("completion", (generation, "synthesize", payload, None)))
+        except GameSessionError as error:
+            self.events.put(("completion", (generation, "synthesize", None, error.code)))
+        except Exception:
+            self.events.put(("completion", (generation, "synthesize", None, "tts_failed")))
 
     def run_worker(self):
         # Run provider calls serially even if an outstanding call cannot be physically interrupted.
@@ -302,6 +357,10 @@ class _Controller:
                 raise GameSessionError("state_conflict")
             if code is not None:
                 return _error(request_id, code)[0]
+            if stage == "synthesize":
+                if state["phase"] != "INVESTIGATING" or state["turn_count"] != generation.turn:
+                    return _error(request_id, "state_conflict")[0]
+                return _response(request_id, "ok", value, session_id, version)
             if stage == "transcribe":
                 if (value.request_id != generation.audio.request_id
                         or not self.voice.is_current(value.request_id)):
@@ -373,13 +432,13 @@ def _write_response(output, response):
     output.flush()
 
 
-def main(conversation=None, *, voice=None):
+def main(conversation=None, *, voice=None, resolve_test_audio=None):
     # The framework can redirect process-wide stdout while the controller is sending.
     output = sys.stdout.buffer
     if conversation is None:
         conversation = TextConversation(FrameworkTextProvider())
     events = Queue()
-    controller = _Controller(conversation, events, voice)
+    controller = _Controller(conversation, events, voice, resolve_test_audio)
     Thread(target=_read_requests, args=(events,), daemon=True).start()
     try:
         while True:

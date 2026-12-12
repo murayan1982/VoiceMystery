@@ -159,9 +159,11 @@ namespace VoiceMystery
         internal readonly string[] Interpretation;
         internal readonly int? Score;
         internal readonly EndingDetails Ending;
+        internal readonly byte[] Audio;
 
         internal SessionResponse(PublicSession state, string replyText, HistoryPage history = null,
-            string proposalId = null, string[] interpretation = null, int? score = null, EndingDetails ending = null)
+            string proposalId = null, string[] interpretation = null, int? score = null, EndingDetails ending = null,
+            byte[] audio = null)
         {
             State = state;
             ReplyText = replyText;
@@ -170,6 +172,7 @@ namespace VoiceMystery
             Interpretation = interpretation;
             Score = score;
             Ending = ending;
+            Audio = audio;
         }
     }
 
@@ -224,6 +227,13 @@ namespace VoiceMystery
             return result == null ? null : result.ReplyText;
         }
 
+        internal async Task<byte[]> SynthesizeLatestAsync(PublicSession current, Task cancellation)
+        {
+            SessionResponse result = await GenerateAsync("synthesize", current,
+                new Dictionary<string, object> { { "turn", current.TurnCount } }, cancellation, () => { });
+            return result == null ? null : result.Audio;
+        }
+
         internal async Task<HistoryPage> GetHistoryAsync(PublicSession current, int? beforeTurn)
         {
             var payload = new Dictionary<string, object> { { "before_turn", beforeTurn } };
@@ -251,7 +261,8 @@ namespace VoiceMystery
             try
             {
                 string requestId = Guid.NewGuid().ToString();
-                int timeout = command == "transcribe" ? 50000 : RequestTimeout;
+                bool voice = command == "transcribe" || command == "synthesize";
+                int timeout = voice ? 50000 : RequestTimeout;
                 Task<SessionResponse> pending = ExchangeAsync(transport, command, current, timeout, payload, requestId);
                 try
                 {
@@ -276,7 +287,7 @@ namespace VoiceMystery
                     }
 
                     SessionResponse candidate = await pending;
-                    if (command == "transcribe")
+                    if (voice)
                         return null;
                     Require(!cancelled);
                     var proposal = new Dictionary<string, object> { { "proposal_id", candidate.ProposalId } };
@@ -617,7 +628,9 @@ namespace VoiceMystery
                     && (code == "conversation_unavailable" || code == "reply_invalid"))
                     || (command == "evaluate_deduction" && (code == "deduction_unavailable" || code == "deduction_invalid"))
                     || (command == "transcribe" && (code == "invalid_audio" || code == "stt_unavailable"
-                        || code == "stt_failed" || code == "stt_timeout")));
+                        || code == "stt_failed" || code == "stt_timeout"))
+                    || (command == "synthesize" && (code == "tts_unavailable" || code == "tts_failed"
+                        || code == "tts_timeout")));
                 throw new SessionRejectedException(code);
             }
             if (command == "investigate")
@@ -642,6 +655,19 @@ namespace VoiceMystery
                     && Number(outer["state_version"]) == current.Version);
                 Object(payload);
                 return null;
+            }
+            if (command == "synthesize")
+            {
+                Require(current != null && current.Phase == "INVESTIGATING"
+                    && Text(outer["session_id"]) == current.Id && Number(outer["state_version"]) == current.Version);
+                var audioPayload = Object(payload, "turn", "wav_base64");
+                Require(Number(audioPayload["turn"]) == current.TurnCount && current.TurnCount > 0);
+                const int maxWavBytes = 30 * 16000 * 2 + 4096;
+                string encoded = Text(audioPayload["wav_base64"]);
+                Require(encoded.Length <= 4 * ((maxWavBytes + 2) / 3));
+                byte[] wav = Convert.FromBase64String(encoded);
+                Require(wav.Length >= 44 && wav.Length <= maxWavBytes);
+                return new SessionResponse(null, null, audio: wav);
             }
             if (command == "transcribe")
             {

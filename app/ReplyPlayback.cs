@@ -1,0 +1,89 @@
+using System;
+using System.IO;
+using System.Runtime.ExceptionServices;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Media;
+
+namespace VoiceMystery
+{
+    internal static class ReplyPlayback
+    {
+        internal static async Task PlayAsync(byte[] wav, Task stop, Func<bool> isCurrent, Action playing)
+        {
+            if (!isCurrent())
+                return;
+            string path = Path.Combine(Path.GetTempPath(), "VoiceMystery-playback-" + Guid.NewGuid().ToString("N") + ".wav");
+            bool ownsFile = false;
+            var player = new MediaPlayer();
+            ExceptionDispatchInfo failure = null;
+            var finished = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            try
+            {
+                using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    ownsFile = true;
+                    stream.Write(wav, 0, wav.Length);
+                }
+                player.MediaOpened += (sender, args) =>
+                {
+                    if (!isCurrent())
+                    {
+                        finished.TrySetResult(false);
+                        return;
+                    }
+                    try
+                    {
+                        player.Play();
+                        playing();
+                    }
+                    catch (InvalidOperationException)
+                    {
+                        finished.TrySetResult(false);
+                    }
+                };
+                player.MediaEnded += (sender, args) => finished.TrySetResult(true);
+                player.MediaFailed += (sender, args) => finished.TrySetResult(false);
+                if (isCurrent())
+                {
+                    player.Open(new Uri(path));
+                    using (var timeout = new CancellationTokenSource())
+                    {
+                        Task completed = await Task.WhenAny(finished.Task, stop, Task.Delay(35000, timeout.Token));
+                        timeout.Cancel();
+                        if (completed != stop && (completed != finished.Task || !await finished.Task))
+                            throw new InvalidOperationException("Audio playback failed.");
+                    }
+                }
+            }
+            catch (Exception error)
+            {
+                failure = ExceptionDispatchInfo.Capture(error);
+            }
+            player.Close();
+            if (ownsFile)
+                await DeleteAsync(path);
+            if (failure != null)
+                failure.Throw();
+        }
+
+        private static async Task DeleteAsync(string path)
+        {
+            for (int attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    File.Delete(path);
+                    return;
+                }
+                catch (IOException error)
+                {
+                    int code = error.HResult & 0xffff;
+                    if (attempt == 8 || (code != 32 && code != 33))
+                        throw;
+                }
+                await Task.Delay(100);
+            }
+        }
+    }
+}
