@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from bridge.config import load_config
 from bridge.framework_runtime import FrameworkRuntime
+from bridge.deduction_analysis import DeductionAnalyzer
 from bridge.intent_analysis import IntentAnalyzer, IntentAnalysisError, IntentResult, unique_json_object
 from bridge.provider_contract import LLMProvider, LLMRequest, LLMRole, ProviderResult, ResultStatus
 
@@ -81,6 +82,9 @@ class TextConversation:
         if _PRIVATE.search(normalized) and _ASK.search(normalized):
             return PRIVATE_REQUEST_REPLY
         return None
+
+    def analyze_deduction(self, answers, vocabulary) -> dict[str, str | None]:
+        return DeductionAnalyzer(self._provider).analyze(answers, vocabulary)
 
     def analyze_intents(self, state: dict, question: str, vocabulary: Sequence[dict[str, str]]) -> IntentResult:
         try:

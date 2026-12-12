@@ -795,3 +795,160 @@ class TurnCommitIPCTests(_SessionIPCProcess):
                 current = self._start()
                 self._assert_error(self._send(commit), "session_mismatch", commit["request_id"])
                 self.assertEqual(self._history(current), [])
+
+
+_DEDUCTION_WORKER = """
+import json
+from pathlib import Path
+import sys
+sys.path.insert(0, sys.argv[1])
+from bridge import session_ipc
+from bridge.provider_contract import LLMRole, ProviderResult, ResultStatus
+from bridge.text_conversation import TextConversation
+
+class Provider:
+    def generate(self, request):
+        assert request.role is LLMRole.DEDUCTION_ANALYZER
+        context = json.loads(request.prompt)
+        assert set(context) == {'answers', 'vocabulary'}
+        assert all(set(item) == {'id', 'label', 'aliases'}
+                   for items in context['vocabulary'].values() for item in items)
+        with Path('deduction_calls.txt').open('a', encoding='utf-8') as calls:
+            calls.write(request.role + '\\n')
+        answers = context['answers']
+        if answers['actor'] == '接続失敗':
+            return ProviderResult(request.request_id, ResultStatus.PROVIDER_ERROR)
+        interpreted = {field: next((item['id'] for item in candidates
+            if answers[field] in [item['label'], *item['aliases']]), None)
+            for field, candidates in context['vocabulary'].items()}
+        if answers['actor'] == '未知ID':
+            interpreted['actor'] = 'unknown_id'
+        elif answers['actor'] == '別項目ID':
+            interpreted['actor'] = context['vocabulary']['method'][0]['id']
+        elif answers['actor'] == '補完':
+            interpreted['location'] = context['vocabulary']['location'][0]['id']
+        elif answers['actor'] == '型違反':
+            interpreted['actor'] = True
+        raw = json.dumps(interpreted)
+        if answers['actor'] == '重複キー':
+            raw = '{"actor":null,' + raw[1:]
+        return ProviderResult(request.request_id, ResultStatus.SUCCESS, raw)
+
+raise SystemExit(session_ipc.main(TextConversation(Provider())))
+"""
+
+
+class DeductionIPCTests(_SessionIPCProcess):
+    worker = ["-c", _DEDUCTION_WORKER, str(_ROOT)]
+    fields = ("actor", "method", "motive", "location")
+
+    def _start(self):
+        session_id = self._game("new_game")["session_id"]
+        self._game("start_investigation", session_id=session_id, expected_state_version=0)
+        return self._game("start_deduction", session_id=session_id, expected_state_version=1)
+
+    def _at(self, command, snapshot, payload=None):
+        return self._request(command, session_id=snapshot["session_id"],
+                             expected_state_version=snapshot["state_version"], payload=payload or {})
+
+    def _evaluate(self, state, answers):
+        response = self._send(self._at("evaluate_deduction", state, answers))
+        self.assertEqual(response["status"], "ok")
+        candidate = response["payload"]
+        self.assertEqual(set(candidate), {"state", "proposal_id", "interpretation"})
+        self.assertEqual(candidate["state"], dict(state, phase="EVALUATING", state_version=state["state_version"] + 1))
+        return candidate
+
+    def _resolve(self, command, candidate):
+        return self._at(command, candidate["state"], {"proposal_id": candidate["proposal_id"]})
+
+    def _state(self, snapshot):
+        return self._game("get_state", session_id=snapshot["session_id"])
+
+    def test_all_sixteen_correctness_combinations(self):
+        case = json.loads((_ROOT / "scenarios" / "fixed" / "case_001.json").read_text(encoding="utf-8"))
+        for mask in range(16):
+            with self.subTest(mask=mask):
+                answers, labels = {}, {}
+                for index, field in enumerate(self.fields):
+                    correct = bool(mask & (1 << index))
+                    truth = case["truth"][field + "_id"]
+                    choice = next(item for item in case["deduction_vocabulary"][field]
+                                  if (item["id"] == truth) == correct)
+                    answers[field] = next(iter(choice["aliases"]), choice["label"])
+                    labels[field] = choice["label"]
+                before = self._start()
+                candidate = self._evaluate(before, answers)
+                self.assertEqual(candidate["interpretation"], labels)
+                self.assertEqual(self._state(before), candidate["state"])
+                commit = self._resolve("commit_deduction", candidate)
+                result = self._send(commit)
+                expected = dict(before, phase="RESULT", state_version=4)
+                self.assertEqual(result["status"], "ok")
+                self.assertEqual(result["payload"], {"state": expected, "score": 25 * mask.bit_count()})
+                self.assertEqual(self._send(commit), result)
+                self.assertEqual(self._state(before), expected)
+
+    def test_all_blank_bypasses_provider_and_requires_confirmation(self):
+        before = self._start()
+        candidate = self._evaluate(before, dict.fromkeys(self.fields, " \n　"))
+        self.assertEqual(candidate["interpretation"], dict.fromkeys(self.fields))
+        self.assertFalse((self.worker_directory / "deduction_calls.txt").exists())
+        bad = self._resolve("commit_deduction", candidate)
+        bad["payload"] = {"proposal_id": "another"}
+        self._assert_error(self._send(bad), "proposal_mismatch", bad["request_id"])
+        self.assertEqual(self._state(before), candidate["state"])
+        commit = self._resolve("commit_deduction", candidate)
+        result = self._send(commit)
+        self.assertEqual(result["payload"]["score"], 0)
+        finished = result["payload"]["state"]
+        for request, code in (
+            (dict(commit, payload={"proposal_id": "another"}), "request_conflict"),
+            (dict(commit, request_id=str(uuid4())), "state_conflict"),
+            (self._at("return_to_investigation", finished), "invalid_phase"),
+            (dict(self._at("close_game", finished), request_id=commit["request_id"]), "request_conflict"),
+        ):
+            self._assert_error(self._send(request), code, request["request_id"])
+        self.assertEqual(self._state(before), finished)
+        closed = self._send(self._at("close_game", finished))
+        self.assertEqual(closed["payload"]["phase"], "CLOSED")
+
+    def test_ambiguous_cancellation_revision_and_old_candidate_rejection(self):
+        before = self._start()
+        answers = dict.fromkeys(self.fields, "")
+        answers["actor"] = "正解は誰？"
+        first = self._evaluate(before, answers)
+        self.assertEqual(first["interpretation"], dict.fromkeys(self.fields))
+        cancel = self._resolve("cancel_deduction", first)
+        response = self._send(cancel)
+        self.assertEqual(response["status"], "ok")
+        editing = response["payload"]
+        self.assertEqual(editing, dict(before, state_version=4))
+        answers["actor"] = "エレナ"
+        second = self._evaluate(editing, answers)
+        self.assertEqual(second["interpretation"]["actor"], "エレナ")
+
+        wrong_id = self._at("commit_deduction", second["state"], {"proposal_id": first["proposal_id"]})
+        old_version = self._resolve("commit_deduction", first)
+        old_session = dict(self._resolve("commit_deduction", second), session_id="old")
+        for request, code in ((wrong_id, "proposal_mismatch"), (old_version, "state_conflict"),
+                              (old_session, "session_mismatch")):
+            self._assert_error(self._send(request), code, request["request_id"])
+            self.assertEqual(self._state(editing), second["state"])
+        committed = self._send(self._resolve("commit_deduction", second))
+        self.assertEqual(committed["payload"]["score"], 25)
+
+    def test_bad_analysis_and_input_leave_original_state(self):
+        before = self._start()
+        for answer, code in (
+            ("未知ID", "deduction_invalid"), ("別項目ID", "deduction_invalid"),
+            ("補完", "deduction_invalid"), ("型違反", "deduction_invalid"),
+            ("重複キー", "deduction_invalid"), ("接続失敗", "deduction_unavailable"),
+            ("長" * 1001, "invalid_request"),
+        ):
+            with self.subTest(code=code, answer=answer[:10]):
+                answers = dict.fromkeys(self.fields, "")
+                answers["actor"] = answer
+                request = self._at("evaluate_deduction", before, answers)
+                self._assert_error(self._send(request), code, request["request_id"])
+                self.assertEqual(self._state(before), before)

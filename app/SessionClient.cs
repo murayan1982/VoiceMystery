@@ -111,13 +111,18 @@ namespace VoiceMystery
         internal readonly string ReplyText;
         internal readonly HistoryPage History;
         internal readonly string ProposalId;
+        internal readonly string[] Interpretation;
+        internal readonly int? Score;
 
-        internal SessionResponse(PublicSession state, string replyText, HistoryPage history = null, string proposalId = null)
+        internal SessionResponse(PublicSession state, string replyText, HistoryPage history = null,
+            string proposalId = null, string[] interpretation = null, int? score = null)
         {
             State = state;
             ReplyText = replyText;
             History = history;
             ProposalId = proposalId;
+            Interpretation = interpretation;
+            Score = score;
         }
     }
 
@@ -130,6 +135,8 @@ namespace VoiceMystery
     internal sealed class SessionClient
     {
         private const int RequestTimeout = 5000;
+        private static readonly string[] DeductionKeys = { "actor", "method", "motive", "location" };
+        internal const int DeductionAnswerLimit = 1000;
         private const int HistoryPageSize = 20;
         private const int CommittedReplyLimit = 5008;
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
@@ -163,6 +170,20 @@ namespace VoiceMystery
         {
             var payload = new Dictionary<string, object> { { "before_turn", beforeTurn } };
             return (await SendRequestAsync("get_history", current, payload)).History;
+        }
+
+        internal Task<SessionResponse> EvaluateDeductionAsync(PublicSession current, string[] answers)
+        {
+            var payload = new Dictionary<string, object>();
+            for (int i = 0; i < DeductionKeys.Length; i++)
+                payload.Add(DeductionKeys[i], answers[i] ?? "");
+            return SendRequestAsync("evaluate_deduction", current, payload);
+        }
+
+        internal Task<SessionResponse> ResolveDeductionAsync(PublicSession current, string proposalId, bool commit)
+        {
+            return SendRequestAsync(commit ? "commit_deduction" : "cancel_deduction", current,
+                new Dictionary<string, object> { { "proposal_id", proposalId } });
         }
 
         private async Task<SessionResponse> SendRequestAsync(string command, PublicSession current,
@@ -326,7 +347,8 @@ namespace VoiceMystery
                 Require(IsType(outer["session_id"], "null") && IsType(outer["state_version"], "null"));
                 string code = Text(Object(payload, "code")["code"]);
                 Require(ErrorCodes.Contains(code) || (command == "investigate"
-                    && (code == "conversation_unavailable" || code == "reply_invalid")));
+                    && (code == "conversation_unavailable" || code == "reply_invalid"))
+                    || (command == "evaluate_deduction" && (code == "deduction_unavailable" || code == "deduction_invalid")));
                 throw new SessionRejectedException(code);
             }
             if (command == "investigate")
@@ -350,6 +372,38 @@ namespace VoiceMystery
                 Require(current != null && current.Phase == "INVESTIGATING"
                     && Text(outer["session_id"]) == current.Id && Number(outer["state_version"]) == current.Version);
                 return new SessionResponse(null, null, ReadHistoryPage(payload, current.TurnCount, beforeTurn));
+            }
+
+            string deductionProposal = null;
+            string[] interpretation = null;
+            int? score = null;
+            if (command == "evaluate_deduction")
+            {
+                var evaluation = Object(payload, "state", "proposal_id", "interpretation");
+                deductionProposal = Text(evaluation["proposal_id"]);
+                Guid proposalGuid;
+                Require(Guid.TryParseExact(deductionProposal, "D", out proposalGuid) && deductionProposal[14] == '4');
+                var labels = Object(evaluation["interpretation"], DeductionKeys);
+                interpretation = new string[DeductionKeys.Length];
+                for (int i = 0; i < DeductionKeys.Length; i++)
+                {
+                    XElement item = labels[DeductionKeys[i]];
+                    if (!IsType(item, "null"))
+                    {
+                        string label = Text(item);
+                        Require(!String.IsNullOrWhiteSpace(label) && TextWithinLimit(label, 100));
+                        interpretation[i] = label;
+                    }
+                }
+                payload = evaluation["state"];
+            }
+            else if (command == "commit_deduction")
+            {
+                var result = Object(payload, "state", "score");
+                int points = Number(result["score"]);
+                Require(points >= 0 && points <= 100 && points % 25 == 0);
+                score = points;
+                payload = result["state"];
             }
 
             string replyText = null;
@@ -397,6 +451,15 @@ namespace VoiceMystery
                             Require(current.Phase == "INVESTIGATING" && turnCount == current.TurnCount);
                             nextPhase = "DEDUCTION";
                             break;
+                        case "evaluate_deduction":
+                            Require(current.Phase == "DEDUCTION" && turnCount == current.TurnCount);
+                            nextPhase = "EVALUATING";
+                            break;
+                        case "cancel_deduction":
+                        case "commit_deduction":
+                            Require(current.Phase == "EVALUATING" && turnCount == current.TurnCount);
+                            nextPhase = command == "cancel_deduction" ? "DEDUCTION" : "RESULT";
+                            break;
                         case "return_to_investigation":
                             Require(current.Phase == "DEDUCTION" && turnCount == current.TurnCount);
                             break;
@@ -417,7 +480,8 @@ namespace VoiceMystery
             Require(phase == "INVESTIGATING" || clues.Count == 0);
             var snapshot = new PublicSession(id, version, turnCount, phase, Text(state["title"]), Text(state["public_overview"]),
                 Text(state["location"]), backgroundAssetId, publicCharacter, clues.AsReadOnly());
-            return new SessionResponse(snapshot, replyText);
+            return new SessionResponse(snapshot, replyText, proposalId: deductionProposal,
+                interpretation: interpretation, score: score);
         }
 
         private static HistoryPage ReadHistoryPage(XElement payload, int turnCount, int? beforeTurn)

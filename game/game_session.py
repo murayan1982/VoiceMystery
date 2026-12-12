@@ -12,7 +12,7 @@ from uuid import uuid4
 from game.clue_state import ClueState, register_clues
 from game.disclosure_rules import select_disclosure_candidates
 from game.investigation_context import PreparedInvestigation, finalize_reply_text, project_investigation_evidence
-from game.scenario_schema import JsonValue
+from game.scenario_schema import DEDUCTION_FIELDS, JsonValue
 from game.scenario_validation import load_validated_scenario
 
 if TYPE_CHECKING:
@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
 __all__ = ["GameSessionError", "GameSessionManager"]
 
-type _Phase = Literal["BRIEFING", "INVESTIGATING", "DEDUCTION", "CLOSED"]
+type _Phase = Literal["BRIEFING", "INVESTIGATING", "DEDUCTION", "EVALUATING", "RESULT", "CLOSED"]
 # The scenario schema establishes the shape of these nested mappings.
 type _FrozenObject = Mapping[str, Any]
 type _FrozenValue = str | int | bool | _FrozenObject | tuple[_FrozenValue, ...]
@@ -52,11 +52,18 @@ class _PendingTurn:
 
 
 @dataclass(frozen=True, slots=True)
-class _CommittedTurn:
+class _CommittedProposal:
     request_id: str
     proposal_id: str
     base_state_version: int
     payload_json: str
+
+
+@dataclass(frozen=True, slots=True)
+class _DeductionResult:
+    correct: tuple[bool, ...]
+    score: int
+    outcome: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,9 +76,11 @@ class _Session:
     state_version: int = 0
     turn_count: int = 0
     conversation_history: tuple[tuple[str, str], ...] = ()
-    deduction_result: None = None
+    deduction_result: _DeductionResult | None = None
+    pending_deduction: tuple[str, tuple[str | None, ...]] | None = None
+    last_deduction_commit: _CommittedProposal | None = None
     pending_turn: _PendingTurn | None = None
-    last_commit: _CommittedTurn | None = None
+    last_commit: _CommittedProposal | None = None
 
 
 def _freeze_object(value: dict[str, JsonValue]) -> _FrozenObject:
@@ -162,6 +171,61 @@ class GameSessionManager:
         """Resume the same investigation without applying any answers."""
         current = self._require_transition(session_id, expected_state_version, ("DEDUCTION",))
         return self._change_phase(current, "INVESTIGATING")
+
+    def evaluate_deduction(
+        self, session_id: str, expected_state_version: int, answers: dict[str, str], conversation: "TextConversation",
+    ) -> dict:
+        current = self._require_transition(session_id, expected_state_version, ("DEDUCTION",))
+        vocabulary = current.scenario["deduction_vocabulary"]
+        interpreted = conversation.analyze_deduction(answers, vocabulary)
+        current = self._require_transition(session_id, expected_state_version, ("DEDUCTION",))
+        proposal_id = str(uuid4())
+        labels = {
+            field: next((item["label"] for item in vocabulary[field] if item["id"] == interpreted[field]), None)
+            for field in DEDUCTION_FIELDS
+        }
+        session = replace(current, phase="EVALUATING", state_version=current.state_version + 1,
+                          pending_deduction=(proposal_id, tuple(interpreted[field] for field in DEDUCTION_FIELDS)))
+        snapshot = _public_state(session)
+        self._session = session
+        return {"state": snapshot, "proposal_id": proposal_id, "interpretation": labels}
+
+    def cancel_deduction(self, session_id: str, expected_state_version: int, proposal_id: str) -> dict:
+        current = self._require_transition(session_id, expected_state_version, ("EVALUATING",))
+        self._require_deduction(current, proposal_id)
+        return self._change_phase(replace(current, pending_deduction=None), "DEDUCTION")
+
+    def commit_deduction(
+        self, session_id: str, expected_state_version: int, proposal_id: str, request_id: str,
+    ) -> dict:
+        current = self._require_session(session_id)
+        prior = current.last_deduction_commit
+        if prior is not None and prior.request_id == request_id:
+            if (type(expected_state_version) is not int or expected_state_version != prior.base_state_version
+                    or proposal_id != prior.proposal_id):
+                raise GameSessionError("request_conflict")
+            return json.loads(prior.payload_json)
+        self.reject_committed_request_reuse(request_id)
+        current = self._require_transition(session_id, expected_state_version, ("EVALUATING",))
+        answers = self._require_deduction(current, proposal_id)
+        truth = current.scenario["truth"]
+        correct = tuple(answer == truth[f"{field}_id"] for field, answer in zip(DEDUCTION_FIELDS, answers))
+        score = 25 * sum(correct)
+        outcome = "complete" if score == 100 else "partial" if score >= 50 else "unresolved"
+        result = _DeductionResult(correct, score, outcome)
+        session = replace(current, phase="RESULT", state_version=current.state_version + 1,
+                          pending_deduction=None, deduction_result=result)
+        payload = {"state": _public_state(session), "score": result.score}
+        commit = _CommittedProposal(request_id, proposal_id, expected_state_version, json.dumps(payload))
+        self._session = replace(session, last_deduction_commit=commit)
+        return payload
+
+    @staticmethod
+    def _require_deduction(session: _Session, proposal_id: str) -> tuple[str | None, ...]:
+        pending = session.pending_deduction
+        if pending is None or pending[0] != proposal_id:
+            raise GameSessionError("proposal_mismatch")
+        return pending[1]
 
     def _change_phase(self, current: _Session, phase: _Phase) -> dict[str, JsonValue]:
         session = replace(current, phase=phase, state_version=current.state_version + 1)
@@ -259,6 +323,7 @@ class GameSessionManager:
                 raise GameSessionError("request_conflict")
             return json.loads(prior.payload_json)
 
+        self.reject_committed_request_reuse(request_id)
         current = self._require_transition(session_id, expected_state_version, ("INVESTIGATING",))
         prepared = self._require_proposal(current, proposal_id).prepared
         session = replace(
@@ -270,7 +335,7 @@ class GameSessionManager:
             pending_turn=None,
         )
         payload = {"state": _public_state(session), "reply_text": prepared.reply_text}
-        committed = _CommittedTurn(request_id, proposal_id, expected_state_version, json.dumps(payload))
+        committed = _CommittedProposal(request_id, proposal_id, expected_state_version, json.dumps(payload))
         self._session = replace(session, last_commit=committed)
         return payload
 
@@ -280,10 +345,12 @@ class GameSessionManager:
         self._session = replace(current, pending_turn=None)
 
     def reject_committed_request_reuse(self, request_id: str) -> None:
-        """Reserve the active session's last commit request ID for commit replay."""
+        """Reserve the active session's commit request IDs for their original operations."""
         session = self._session
-        if (session is not None and session.last_commit is not None
-                and request_id == session.last_commit.request_id):
+        if session is not None and any(
+            commit is not None and request_id == commit.request_id
+            for commit in (session.last_commit, session.last_deduction_commit)
+        ):
             raise GameSessionError("request_conflict")
 
     @staticmethod
@@ -300,7 +367,9 @@ class GameSessionManager:
 
     def close_game(self, session_id: str, expected_state_version: int) -> dict[str, JsonValue]:
         """Return a final confirmation and invalidate the session identifier."""
-        current = self._require_transition(session_id, expected_state_version, ("BRIEFING", "INVESTIGATING", "DEDUCTION"))
+        current = self._require_transition(
+            session_id, expected_state_version, ("BRIEFING", "INVESTIGATING", "DEDUCTION", "EVALUATING", "RESULT"),
+        )
         session = replace(current, phase="CLOSED", state_version=current.state_version + 1)
         snapshot = _public_state(session)
         self._session = None

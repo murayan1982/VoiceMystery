@@ -8,14 +8,14 @@ import re
 from typing import Callable, Hashable, NoReturn
 import unicodedata
 
-__all__ = ["ScenarioSchemaError", "load_scenario", "parse_scenario"]
+__all__ = ["DEDUCTION_FIELDS", "ScenarioSchemaError", "load_scenario", "parse_scenario"]
 
 _MAX_BYTES = 131_072
 _MAX_JSON_DEPTH = 16
 _MAX_CONDITION_DEPTH = 4
 _MAX_CONDITION_NODES = 32
 _DISALLOWED_NUMBER = object()
-_DEDUCTION_FIELDS = ("actor", "method", "motive", "location")
+DEDUCTION_FIELDS = ("actor", "method", "motive", "location")
 _ERROR_MESSAGES = {
     "read_error": "Could not read the scenario file.",
     "size_limit": "Scenario data exceeds the byte limit.",
@@ -257,13 +257,13 @@ _SCENARIO = _record({
         field: _array(_CANDIDATE, 1, 3, unique_key=_DECLARATION_ID)
         if field == "actor"
         else _array(_CANDIDATE, 2, 8, unique_key=_DECLARATION_ID)
-        for field in _DEDUCTION_FIELDS
+        for field in DEDUCTION_FIELDS
     }),
     "disclosure_rules": _array(
         _record({"id": _RULE_ID, "target_clue_id": _CLUE_ID, "conditions": _conditions}),
         1, 20, unique_key=_DECLARATION_ID,
     ),
-    "deduction_rules": _record(dict.fromkeys(_DEDUCTION_FIELDS, _DEDUCTION_RULE)),
+    "deduction_rules": _record(dict.fromkeys(DEDUCTION_FIELDS, _DEDUCTION_RULE)),
     "endings": _record(dict.fromkeys(("complete", "partial", "unresolved"), _ENDING)),
 })
 

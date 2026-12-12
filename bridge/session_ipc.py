@@ -11,13 +11,15 @@ if __package__ in (None, ""):
 from game.game_session import GameSessionError, GameSessionManager
 from game.scenario_schema import ScenarioSchemaError
 from game.scenario_validation import ScenarioValidationError
+from bridge.deduction_analysis import DeductionAnalysisError, valid_answers
 from bridge.text_conversation import FrameworkTextProvider, TextConversation, TextConversationError, valid_question
 
 _SCENARIO = _ROOT / "scenarios" / "fixed" / "case_001.json"
 _VERSION = 1
 _KEYS = {"protocol_version", "request_id", "session_id", "expected_state_version", "command", "payload"}
 _COMMANDS = {"new_game", "start_investigation", "investigate", "commit_turn", "cancel_turn",
-             "get_state", "get_history", "start_deduction", "return_to_investigation", "close_game", "shutdown"}
+             "get_state", "get_history", "start_deduction", "return_to_investigation", "close_game", "shutdown",
+             "evaluate_deduction", "cancel_deduction", "commit_deduction"}
 
 
 class _JSONObject(dict):
@@ -79,7 +81,10 @@ def _handle(manager, line, conversation):
     elif command == "get_history":
         if payload.keys() != {"before_turn"}:
             return _error(request_id, "invalid_request")
-    elif command in ("commit_turn", "cancel_turn"):
+    elif command == "evaluate_deduction":
+        if not valid_answers(payload):
+            return _error(request_id, "invalid_request")
+    elif command in ("commit_turn", "cancel_turn", "commit_deduction", "cancel_deduction"):
         if payload.keys() != {"proposal_id"} or not _identifier(payload["proposal_id"]):
             return _error(request_id, "invalid_request")
     elif payload:
@@ -96,7 +101,7 @@ def _handle(manager, line, conversation):
         return _error(request_id, "invalid_request")
 
     try:
-        if command != "commit_turn":
+        if command not in ("commit_turn", "commit_deduction"):
             manager.reject_committed_request_reuse(request_id)
         if command == "shutdown":
             return _response(request_id, "ok", {}), True
@@ -106,10 +111,15 @@ def _handle(manager, line, conversation):
         if command == "investigate":
             proposal_id = manager.propose_turn(session_id, expected, payload["text"], conversation)
             return _response(request_id, "proposed", {"proposal_id": proposal_id}, session_id, expected), False
-        if command == "commit_turn":
-            committed = manager.commit_turn(session_id, expected, payload["proposal_id"], request_id)
-            state = committed["state"]
-            return _response(request_id, "ok", committed, state["session_id"], state["state_version"]), False
+        if command in ("commit_turn", "commit_deduction", "evaluate_deduction"):
+            if command == "commit_turn":
+                result = manager.commit_turn(session_id, expected, payload["proposal_id"], request_id)
+            elif command == "commit_deduction":
+                result = manager.commit_deduction(session_id, expected, payload["proposal_id"], request_id)
+            else:
+                result = manager.evaluate_deduction(session_id, expected, payload, conversation)
+            state = result["state"]
+            return _response(request_id, "ok", result, state["session_id"], state["state_version"]), False
         if command == "cancel_turn":
             manager.cancel_turn(session_id, expected, payload["proposal_id"])
             return _response(request_id, "ok", {}, session_id, expected), False
@@ -123,11 +133,13 @@ def _handle(manager, line, conversation):
             state = manager.start_deduction(session_id, expected)
         elif command == "return_to_investigation":
             state = manager.return_to_investigation(session_id, expected)
+        elif command == "cancel_deduction":
+            state = manager.cancel_deduction(session_id, expected, payload["proposal_id"])
         else:
             state = manager.close_game(session_id, expected)
     except (ScenarioSchemaError, ScenarioValidationError):
         return _error(request_id, "scenario_invalid")
-    except (GameSessionError, TextConversationError) as error:
+    except (GameSessionError, TextConversationError, DeductionAnalysisError) as error:
         return _error(request_id, error.code)
     except Exception:
         return _error(request_id, "internal_error")

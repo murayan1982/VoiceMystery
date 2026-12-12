@@ -181,11 +181,84 @@ namespace VoiceMystery
             }
 
             if (review)
-                AddAction("入力に戻る", "EditDeduction", () => ShowDeduction(false), true);
+            {
+                AddAction("回答を解析", "EvaluateDeduction", EvaluateDeduction, true);
+                AddAction("入力に戻る", "EditDeduction", () => ShowDeduction(false), false);
+            }
             else
                 AddAction("回答を確認", "ReviewDeduction", () => ShowDeduction(true), true);
             AddAction("調査に戻る", "ReturnToInvestigation", ReturnToInvestigation, false);
             AddReturnAction();
+        }
+
+        private void EvaluateDeduction()
+        {
+            foreach (string answer in deductionDraft)
+            {
+                if (!SessionClient.TextWithinLimit(answer ?? "", SessionClient.DeductionAnswerLimit))
+                {
+                    SetStatus("回答は1項目あたり1,000文字以内で入力してください。");
+                    return;
+                }
+            }
+            BeginOperation("回答を解析しています…", async () =>
+            {
+                SessionResponse response = await client.EvaluateDeductionAsync(session, deductionDraft);
+                session = response.State;
+                if (!closing)
+                    ShowDeductionInterpretation(response);
+            });
+        }
+
+        private void ShowDeductionInterpretation(SessionResponse evaluation)
+        {
+            ResetPage("解釈の確認", "DeductionInterpretationHeading");
+            bool incomplete = false;
+            for (int i = 0; i < DeductionLabels.Length; i++)
+            {
+                string fieldId = "Deduction" + DeductionFieldIds[i];
+                string original = deductionDraft[i];
+                bool unanswered = String.IsNullOrWhiteSpace(original);
+                string interpreted = evaluation.Interpretation[i];
+                AddText(DeductionLabels[i], fieldId + "Heading");
+                AddText(unanswered ? "未回答" : original, fieldId + "Original");
+                AddText("解釈　" + (interpreted ?? (unanswered ? "未回答" : "特定できず")), fieldId + "Interpretation");
+                incomplete |= interpreted == null;
+            }
+            if (incomplete)
+                AddText("未回答または特定できなかった項目は0点になります。", "DeductionIncompleteNotice");
+
+            AddAction("推理を確定", "CommitDeduction", () => BeginOperation("推理を確定しています…", async () =>
+            {
+                SessionResponse result = await client.ResolveDeductionAsync(session, evaluation.ProposalId, true);
+                session = result.State;
+                if (!closing)
+                {
+                    ResetPage("推理の得点", "DeductionScoreHeading");
+                    AddText(result.Score.Value + " / 100 点", "DeductionScore");
+                    AddReturnAction();
+                }
+            }), true);
+            AddAction("入力に戻る", "CancelDeduction", () => CancelDeduction(evaluation.ProposalId, false), false);
+            AddAction("調査に戻る", "ResumeFromEvaluation", () => CancelDeduction(evaluation.ProposalId, true), false);
+            AddReturnAction();
+        }
+
+        private void CancelDeduction(string proposalId, bool resumeInvestigation)
+        {
+            BeginOperation("解析結果を取り消しています…", async () =>
+            {
+                session = (await client.ResolveDeductionAsync(session, proposalId, false)).State;
+                if (closing)
+                    return;
+                ShowDeduction(false);
+                if (resumeInvestigation)
+                {
+                    session = await client.SendAsync("return_to_investigation", session);
+                    if (!closing)
+                        ShowInvestigation();
+                }
+            });
         }
 
         private void ReturnToInvestigation()
@@ -573,7 +646,9 @@ namespace VoiceMystery
                     SetStatus(error.Code == "scenario_invalid" ? "事件を開始できませんでした。もう一度お試しください。"
                         : error.Code == "conversation_unavailable" || error.Code == "reply_invalid"
                             ? "返信を受け取れませんでした。下書きを保持しています。"
-                            : "操作を完了できませんでした。もう一度お試しください。");
+                            : error.Code == "deduction_unavailable" || error.Code == "deduction_invalid"
+                                ? "回答を解析できませんでした。入力内容を保持しています。"
+                                : "操作を完了できませんでした。もう一度お試しください。");
             }
             catch (Exception)
             {
