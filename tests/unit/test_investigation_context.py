@@ -34,7 +34,9 @@ class InvestigationContextTests(unittest.TestCase):
                 self.assertEqual(result[section], {
                     "clues": [{key: clue[key] for key in ("id", "title", "canonical_evidence")}],
                     "facts": [{key: fact[key] for key in ("id", "canonical_text")}],
-                    "testimonies": [{key: testimony[key] for key in ("id", "speaker_id", "canonical_text")}],
+                    "testimonies": [{**{key: testimony[key] for key in ("id", "speaker_id", "canonical_text")},
+                                     "speaker_name": next(person["name"] for person in self.scenario["characters"]
+                                                          if person["id"] == testimony["speaker_id"])}],
                 })
         wire = json.dumps(result, ensure_ascii=False)
         for forbidden in ("CL-003", "FT-003", "TS-003", "非公開の矛盾先", "許可されていない証言",

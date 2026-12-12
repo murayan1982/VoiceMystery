@@ -12,6 +12,8 @@ from time import monotonic, sleep
 import unittest
 from uuid import uuid4
 
+from game.investigation_context import INSUFFICIENT_MATERIALS_REPLY
+
 _ROOT = Path(__file__).resolve().parents[2]
 _BRIDGE = _ROOT / "bridge" / "session_ipc.py"
 _ENVELOPE = {"protocol_version", "request_id", "session_id", "status", "state_version", "payload"}
@@ -19,6 +21,8 @@ _PUBLIC = {
     "session_id", "scenario_id", "phase", "state_version", "turn_count", "title", "public_overview",
     "location", "background_asset_id", "character", "clues",
 }
+_CASE = json.loads((_ROOT / "scenarios" / "fixed" / "case_001.json").read_text(encoding="utf-8"))
+_LOCK_FACT = _CASE["facts"][1]["canonical_text"]
 _FAKE_WORKER = """
 import sys
 sys.path.insert(0, sys.argv[1])
@@ -30,8 +34,7 @@ from tests.fakes.scripted_response import ScriptedResponse
 intent = ScriptedResponse(ResultStatus.SUCCESS,
     '{"intent_ids":[],"referenced_clue_ids":[],"interaction_style":"neutral","confidence":0}')
 provider = FakeLLM({LLMRole.INTENT_ANALYZER: [intent] * 3, LLMRole.CHARACTER_RESPONDER: [
-    ScriptedResponse(ResultStatus.SUCCESS, '{"reply_text":"窓は内側から施錠されていました。",'
-                     '"used_fact_ids":[],"used_testimony_ids":[],"expression":"normal"}'),
+    ScriptedResponse(ResultStatus.SUCCESS, '{"mode":"cite","used_fact_ids":["FT-002"],"used_testimony_ids":[]}'),
     ScriptedResponse(ResultStatus.SUCCESS, '{"reply_text":"a","reply_text":"b"}'),
     ScriptedResponse(ResultStatus.PROVIDER_ERROR),
 ]})
@@ -50,9 +53,10 @@ role = LLMRole.CHARACTER_RESPONDER
 analyzer = FakeLLM({LLMRole.INTENT_ANALYZER: [ScriptedResponse(ResultStatus.SUCCESS,
     '{"intent_ids":[],"referenced_clue_ids":[],"interaction_style":"neutral","confidence":0}')] * 50})
 normal = FakeLLM({role: [
-    ScriptedResponse(ResultStatus.SUCCESS, json.dumps({'reply_text': f'返信 {number}\\n次の行',
-        'used_fact_ids': [], 'used_testimony_ids': [], 'expression': 'normal'}))
-    for number in range(1, 46)
+    ScriptedResponse(ResultStatus.SUCCESS, json.dumps(dict(
+        mode='cite' if number % 2 else 'insufficient',
+        used_fact_ids=['FT-002'] if number % 2 else [], used_testimony_ids=[]),
+    )) for number in range(1, 46)
 ]})
 failures = FakeLLM({role: [
     ScriptedResponse(ResultStatus.PROVIDER_ERROR),
@@ -85,16 +89,13 @@ class Provider:
             ) if term in question]
             raw = json.dumps(dict(intent_ids=intents, referenced_clue_ids=[], interaction_style='neutral', confidence=1))
         else:
-            evidence = context['evidence']
-            fact_ids = [fact['id'] for section in evidence.values() for fact in section['facts']]
-            testimony_ids = [item['id'] for section in evidence.values() for item in section['testimonies']]
-            value = dict(reply_text='モデル生成文', used_fact_ids=fact_ids, used_testimony_ids=testimony_ids, expression='normal')
+            value = dict(mode='cite', used_fact_ids=['FT-002'], used_testimony_ids=[])
             if '不正事実' in question:
                 value['used_fact_ids'] = ['FT-007']
             if '不正証言' in question:
                 value['used_testimony_ids'] = ['TS-003']
-            if '不正表情' in question:
-                value['expression'] = 'happy'
+            if '不正モード' in question:
+                value['mode'] = 'happy'
             if '余分なキー' in question:
                 value['clues'] = ['CL-005']
             raw = 'not JSON' if '不正JSON' in question else json.dumps(value)
@@ -124,8 +125,8 @@ provider = FakeLLM({
         ScriptedResponse(ResultStatus.SUCCESS,
             '{"intent_ids":["ask_library"],"referenced_clue_ids":["CL-005"],"interaction_style":"neutral","confidence":1}'),
     ],
-    responder: [ScriptedResponse(ResultStatus.SUCCESS, '{"reply_text":"公開資料を確認しましょう。",'
-        '"used_fact_ids":[],"used_testimony_ids":[],"expression":"normal"}')] * 2,
+    responder: [ScriptedResponse(ResultStatus.SUCCESS,
+        '{"mode":"insufficient","used_fact_ids":[],"used_testimony_ids":[]}')] * 2,
 })
 class Provider:
     def generate(self, request):
@@ -385,7 +386,7 @@ class TextSessionIPCTests(_SessionIPCProcess):
         self.assertEqual(response, {
             "protocol_version": 1, "request_id": commit["request_id"], "session_id": session,
             "status": "ok", "state_version": 2,
-            "payload": {"state": snapshot, "reply_text": "窓は内側から施錠されていました。"},
+            "payload": {"state": snapshot, "reply_text": _LOCK_FACT},
         })
         request = dict(request, request_id=str(uuid4()))
         self._assert_error(self._send(request), "state_conflict", request["request_id"])
@@ -440,7 +441,8 @@ class HistorySessionIPCTests(_SessionIPCProcess):
 
     @staticmethod
     def _entry(turn):
-        return {"turn": turn, "question": f"質問 {turn}\n続き", "reply": f"返信 {turn}\n次の行"}
+        return {"turn": turn, "question": f"質問 {turn}\n続き",
+                "reply": _LOCK_FACT if turn % 2 else INSUFFICIENT_MATERIALS_REPLY}
 
     def _commit_numbered(self, snapshot, turn):
         entry = self._entry(turn)
@@ -725,7 +727,7 @@ class TurnCommitIPCTests(_SessionIPCProcess):
         self.assertEqual(self._history(before), [])
         self._assert_error(self._send(commit), "proposal_mismatch", commit["request_id"])
         reply = self._investigate(self._question(before, "窓について教えてください。"))
-        self.assertEqual(reply["payload"]["reply_text"], "モデル生成文")
+        self.assertEqual(reply["payload"]["reply_text"], _LOCK_FACT)
         self.assertEqual(reply["payload"]["state"]["clues"], before["clues"])
 
     def test_commit_replay_returns_identical_response_without_reapplying_turn(self):
@@ -753,7 +755,7 @@ class TurnCommitIPCTests(_SessionIPCProcess):
 
     def test_invalid_reply_leaves_no_pending_turn_or_evidence(self):
         before = self._start()
-        for fault in ("不正JSON", "余分なキー", "不正事実", "不正証言", "不正表情"):
+        for fault in ("不正JSON", "余分なキー", "不正事実", "不正証言", "不正モード"):
             with self.subTest(fault=fault):
                 request = self._question(before, f"鍵の記録を確認します。{fault}")
                 self._assert_error(self._send(request), "reply_invalid", request["request_id"])
@@ -825,7 +827,7 @@ class Provider:
             )))
         if request.role is LLMRole.CHARACTER_RESPONDER:
             return ProviderResult(request.request_id, ResultStatus.SUCCESS, json.dumps(dict(
-                reply_text='資料を確認しました。', used_fact_ids=[], used_testimony_ids=[], expression='normal',
+                mode='insufficient', used_fact_ids=[], used_testimony_ids=[],
             )))
         assert request.role is LLMRole.DEDUCTION_ANALYZER
         assert set(context) == {'answers', 'vocabulary'}
@@ -1269,3 +1271,100 @@ class CompetitionSessionIPCTests(_SessionIPCProcess):
         self.assertNotEqual(fresh["session_id"], state["session_id"])
         old_state = self._at("get_state", state)
         self._assert_error(self._send(old_state), "session_mismatch", old_state["request_id"])
+
+_AIC06_WORKER = _DEDUCTION_WORKER.rsplit("raise SystemExit", 1)[0] + """
+class ContradictingProvider(Provider):
+    def generate(self, request):
+        if request.role is LLMRole.INTENT_ANALYZER:
+            return ProviderResult(request.request_id, ResultStatus.SUCCESS, json.dumps(dict(
+                intent_ids={
+                    "売却の資料": ["ask_sale"], "鍵の資料と矛盾する返信": ["ask_key"],
+                }.get(json.loads(request.prompt)["question"], []),
+                referenced_clue_ids=[], interaction_style='neutral', confidence=1,
+            )))
+        question = json.loads(request.prompt)["question"]
+        reply = dict(reply_text="18:00には書斎の扉は施錠されていませんでした",
+                     used_fact_ids=[], used_testimony_ids=[], expression="normal")
+        if question == "資料付きの質問":
+            reply = dict(mode="cite", used_fact_ids=["FT-002"], used_testimony_ids=[],
+                         reply_text=reply["reply_text"])
+        if question == "鍵の資料と矛盾する返信":
+            reply["used_fact_ids"] = ["FT-004"]
+        if question == "確定済み資料":
+            reply = dict(mode="cite", used_fact_ids=["FT-002", "FT-001"], used_testimony_ids=["TS-002"])
+        if question in ("未知ID", "未許可ID", "未許可証言"):
+            fact_ids = {"未知ID": ["FT-999"], "未許可ID": ["FT-007"], "未許可証言": []}[question]
+            reply = dict(mode="cite", used_fact_ids=fact_ids,
+                         used_testimony_ids=["TS-003"] if question == "未許可証言" else [])
+        if question in ("資料不足", "売却の資料"):
+            reply = dict(mode="insufficient", used_fact_ids=[], used_testimony_ids=[])
+        return ProviderResult(request.request_id, ResultStatus.SUCCESS, json.dumps(reply))
+
+raise SystemExit(session_ipc.main(TextConversation(ContradictingProvider())))
+"""
+
+
+class GroundedReplyIPCTests(_SessionIPCProcess):
+    worker = ["-c", _AIC06_WORKER, str(_ROOT)]
+
+    def test_contradicting_free_text_is_rejected_even_with_an_allowed_fact(self):
+        for question in ("扉の状態について", "資料付きの質問", "鍵の資料と矛盾する返信"):
+            with self.subTest(question=question):
+                briefing = self._game("new_game")
+                sid = briefing["session_id"]
+                before = self._game("start_investigation", session_id=sid, expected_state_version=0)
+                request = self._request("investigate", session_id=sid, expected_state_version=1,
+                                        payload={"text": question})
+                response = self._send(request)
+                self._assert_error(response, "reply_invalid", request["request_id"])
+                self.assertEqual(self._game("get_state", session_id=sid), before)
+                history = self._send(self._request("get_history", session_id=sid, expected_state_version=1,
+                                                   payload={"before_turn": None}))["payload"]
+                self.assertEqual(history["entries"], [])
+
+
+    def test_app_renders_citations_and_reuses_the_confirmed_text_for_history_and_recovery(self):
+        briefing = self._game("new_game")
+        sid = briefing["session_id"]
+        state = self._game("start_investigation", session_id=sid, expected_state_version=0)
+
+        def send_at(command, payload=None):
+            return self._request(command, session_id=sid,
+                                 expected_state_version=None if command == "get_state" else state["state_version"],
+                                 payload=payload or {})
+
+        def question(text):
+            return send_at("investigate", {"text": text})
+
+        state = self._investigate(question("売却の資料"))["payload"]["state"]
+        self.assertEqual([item["id"] for item in state["clues"]], ["CL-001", "CL-004"])
+        confirmed = state
+        def get_history():
+            return self._send(send_at("get_history", {"before_turn": None}))["payload"]["entries"]
+
+        history = get_history()
+        for raw in ("未知ID", "未許可ID", "未許可証言"):
+            request = question(raw)
+            self._assert_error(self._send(request), "reply_invalid", request["request_id"])
+        proposal = self._propose(question("確定済み資料"))
+        cancel = dict(proposal, command="cancel_turn", request_id=str(uuid4()))
+        self.assertEqual(self._send(cancel)["status"], "ok")
+        self._assert_error(self._send(proposal), "proposal_mismatch", proposal["request_id"])
+        self.assertEqual(self._game("get_state", session_id=sid), confirmed)
+        self.assertEqual(get_history(), history)
+
+        proposal = self._propose(question("確定済み資料"))
+        result = self._send(proposal)
+        self.assertEqual(result["status"], "ok")
+        testimony = _CASE["testimonies"][1]["canonical_text"]
+        expected = "\n\n".join((_CASE["facts"][0]["canonical_text"], _LOCK_FACT, f"エレナの証言「{testimony}」"))
+        self.assertEqual(result["payload"]["reply_text"], expected)
+        self.assertEqual(self._send(proposal), result)
+        state = result["payload"]["state"]
+        self.assertEqual(state, dict(confirmed, state_version=3, turn_count=2))
+        self.assertEqual(get_history()[-1]["reply"], expected)
+        recovery = self._send(send_at("get_state", {"recover": True}))
+        self.assertEqual(recovery["payload"], result["payload"])
+        final = self._investigate(question("資料不足"))["payload"]
+        self.assertEqual(final["reply_text"], INSUFFICIENT_MATERIALS_REPLY)
+        self.assertEqual(final["state"]["clues"], confirmed["clues"])

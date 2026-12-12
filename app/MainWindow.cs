@@ -30,6 +30,7 @@ namespace VoiceMystery
         private readonly WrapPanel actions = new WrapPanel { Margin = new Thickness(0, 22, 0, 0) };
         private readonly ScrollViewer scroll;
         private readonly TextBlock status;
+        private readonly TextBlock diagnostics;
         private readonly Button cancelGeneration;
         private TaskCompletionSource<bool> generationCancellation;
         private PublicSession session;
@@ -59,6 +60,16 @@ namespace VoiceMystery
             UseLayoutRounding = true;
 
             var layout = new DockPanel();
+            if (String.Equals(Environment.GetEnvironmentVariable("VOICEMYSTERY_SHOW_DIAGNOSTICS"), "1",
+                StringComparison.Ordinal))
+            {
+                diagnostics = Label("", 14, AccentBrush);
+                diagnostics.Background = PanelBrush;
+                diagnostics.Padding = new Thickness(12, 5, 12, 5);
+                AutomationProperties.SetAutomationId(diagnostics, "DeveloperDiagnostics");
+                DockPanel.SetDock(diagnostics, Dock.Bottom);
+                layout.Children.Add(diagnostics);
+            }
             status = Label("", 16, StatusBrush);
             status.Margin = new Thickness(28, 8, 28, 16);
             status.Visibility = Visibility.Collapsed;
@@ -89,6 +100,7 @@ namespace VoiceMystery
             layout.Children.Add(pageHost);
             Content = layout;
             Closing += OnClosing;
+            UpdateDiagnostics();
             ShowTitle();
         }
 
@@ -100,7 +112,7 @@ namespace VoiceMystery
             ResetPage("Voice Mystery", "TitleHeading");
             AddAction("ニューゲーム", "NewGame", () => BeginOperation("事件を準備しています…", async () =>
             {
-                session = await client.SendAsync("new_game", null);
+                SetSession(await client.SendAsync("new_game", null));
                 if (!closing)
                     ShowBriefing();
             }), true);
@@ -123,7 +135,7 @@ namespace VoiceMystery
             AddText(session.Overview, "ScenarioOverview");
             AddAction("調査開始", "StartInvestigation", () => BeginOperation("調査を開始しています…", async () =>
             {
-                session = await client.SendAsync("start_investigation", session);
+                SetSession(await client.SendAsync("start_investigation", session));
                 if (!closing)
                     ShowInvestigation();
             }), true);
@@ -154,7 +166,7 @@ namespace VoiceMystery
             BeginOperation("最終推理を開いています…", async () =>
             {
                 string draft = questionDraft.Text;
-                session = await client.SendAsync("start_deduction", session);
+                SetSession(await client.SendAsync("start_deduction", session));
                 if (!closing)
                 {
                     suspendedQuestion = draft;
@@ -226,13 +238,13 @@ namespace VoiceMystery
                 {
                     if (response != null)
                     {
-                        session = response.State;
+                        SetSession(response.State);
                         ShowDeduction(true);
                     }
                     SetStatus("解析を取り消しました。入力内容を保持しています。");
                     return;
                 }
-                session = response.State;
+                SetSession(response.State);
                 ShowDeductionInterpretation(response);
             });
         }
@@ -258,7 +270,7 @@ namespace VoiceMystery
             AddAction("推理を確定", "CommitDeduction", () => BeginOperation("推理を確定しています…", async () =>
             {
                 SessionResponse result = await client.ResolveDeductionAsync(session, evaluation.ProposalId, true);
-                session = result.State;
+                SetSession(result.State);
                 if (closing)
                     return;
                 if (session.Phase == "RESULT")
@@ -301,12 +313,12 @@ namespace VoiceMystery
             AddAction("もう一度遊ぶ", "ReplayEnding", () => BeginOperation("事件を準備しています…", async () =>
             {
                 await client.SendAsync("close_game", session);
-                session = null;
+                SetSession(null);
                 if (closing)
                     return;
                 ShowTitle();
                 SetStatus("事件を準備しています…");
-                session = await client.SendAsync("new_game", null);
+                SetSession(await client.SendAsync("new_game", null));
                 if (!closing)
                     ShowBriefing();
             }), true);
@@ -316,13 +328,13 @@ namespace VoiceMystery
         {
             BeginOperation("解析結果を取り消しています…", async () =>
             {
-                session = (await client.ResolveDeductionAsync(session, proposalId, false)).State;
+                SetSession((await client.ResolveDeductionAsync(session, proposalId, false)).State);
                 if (closing)
                     return;
                 ShowDeduction(false);
                 if (resumeInvestigation)
                 {
-                    session = await client.SendAsync("return_to_investigation", session);
+                    SetSession(await client.SendAsync("return_to_investigation", session));
                     if (!closing)
                         ShowInvestigation();
                 }
@@ -333,7 +345,7 @@ namespace VoiceMystery
         {
             BeginOperation("調査に戻っています…", async () =>
             {
-                session = await client.SendAsync("return_to_investigation", session);
+                SetSession(await client.SendAsync("return_to_investigation", session));
                 if (!closing)
                     ShowInvestigation();
             });
@@ -583,11 +595,11 @@ namespace VoiceMystery
                     if (response == null || response.ReplyText == null)
                     {
                         if (response != null)
-                            session = response.State;
+                            SetSession(response.State);
                         SetStatus("質問は確定されませんでした。下書きを保持しています。");
                         return;
                     }
-                    session = response.State;
+                    SetSession(response.State);
                     PopulateEvidence(evidence);
                     latestInvestigationReply = response.ReplyText;
                     latestReply.Text = latestInvestigationReply;
@@ -622,7 +634,7 @@ namespace VoiceMystery
             AddAction("タイトルに戻る", "ReturnToTitle", () => BeginOperation("事件を終了しています…", async () =>
             {
                 await client.SendAsync("close_game", session);
-                session = null;
+                SetSession(null);
                 if (!closing)
                     ShowTitle();
             }), false);
@@ -681,6 +693,24 @@ namespace VoiceMystery
             return button;
         }
 
+        private void SetSession(PublicSession snapshot)
+        {
+            session = snapshot;
+            UpdateDiagnostics();
+        }
+
+        private void UpdateDiagnostics()
+        {
+            if (diagnostics == null)
+                return;
+            string phase = session == null ? "TITLE" : session.Phase;
+            string version = session == null ? "—" : session.Version.ToString();
+            int turns = session == null ? 0 : session.TurnCount;
+            string operation = closing ? "終了中" : activeOperation != null ? "処理中" : "待機";
+            diagnostics.Text = String.Format("開発者診断  フェーズ {0}  状態版 {1}  確定ターン {2}  処理 {3}",
+                phase, version, turns, operation);
+        }
+
         private void SetStatus(string text)
         {
             status.Text = text;
@@ -709,6 +739,7 @@ namespace VoiceMystery
             actions.IsEnabled = false;
             SetStatus(message);
             activeOperation = PerformOperationAsync(operation);
+            UpdateDiagnostics();
             UpdateDraftControls();
             if (historyView != null)
                 historyView.SetBusy(true);
@@ -716,6 +747,7 @@ namespace VoiceMystery
             finally
             {
                 activeOperation = null;
+                UpdateDiagnostics();
                 if (!closing)
                     actions.IsEnabled = true;
                 UpdateDraftControls();
@@ -743,7 +775,7 @@ namespace VoiceMystery
             }
             catch (Exception)
             {
-                session = null;
+                SetSession(null);
                 if (!closing)
                 {
                     ShowTitle();
@@ -761,6 +793,7 @@ namespace VoiceMystery
                 return;
 
             closing = true;
+            UpdateDiagnostics();
             if (generationCancellation != null)
                 generationCancellation.TrySetResult(true);
             cancelGeneration.Visibility = Visibility.Collapsed;

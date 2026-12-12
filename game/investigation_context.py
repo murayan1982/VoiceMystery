@@ -6,7 +6,14 @@ from typing import Any
 
 from game.clue_state import ClueState
 
-__all__ = ["PreparedInvestigation", "finalize_reply_text", "project_investigation_evidence"]
+__all__ = [
+    "CITATION_LIMIT", "INSUFFICIENT_MATERIALS_REPLY", "PreparedInvestigation", "ReplySelection",
+    "finalize_reply_text", "project_investigation_evidence",
+]
+
+# Even five maximum-length citations with speaker labels fit inside the existing 5,008-character IPC reply limit.
+CITATION_LIMIT = 5
+INSUFFICIENT_MATERIALS_REPLY = "その質問にお答えできる資料が足りません。"
 
 
 @dataclass(frozen=True, slots=True)
@@ -18,10 +25,25 @@ class PreparedInvestigation:
     candidate_clue_ids: tuple[str, ...]
 
 
-def finalize_reply_text(evidence: dict, validated_reply: str) -> str:
-    """Use the canonical text of newly disclosed clues in scenario order."""
+@dataclass(frozen=True, slots=True)
+class ReplySelection:
+    fact_ids: frozenset[str]
+    testimony_ids: frozenset[str]
+
+
+def finalize_reply_text(evidence: dict, selection: ReplySelection) -> str:
+    """Render text from engine-owned material, in the order supplied by the scenario."""
     candidates = evidence["candidates"]["clues"]
-    return "\n\n".join(clue["canonical_evidence"] for clue in candidates) if candidates else validated_reply
+    if candidates:
+        return "\n\n".join(clue["canonical_evidence"] for clue in candidates)
+
+    confirmed = evidence["confirmed"]
+    lines = [fact["canonical_text"] for fact in confirmed["facts"] if fact["id"] in selection.fact_ids]
+    lines.extend(
+        f'{testimony["speaker_name"]}の証言「{testimony["canonical_text"]}」'
+        for testimony in confirmed["testimonies"] if testimony["id"] in selection.testimony_ids
+    )
+    return "\n\n".join(lines) if lines else INSUFFICIENT_MATERIALS_REPLY
 
 
 def project_investigation_evidence(
@@ -34,6 +56,8 @@ def project_investigation_evidence(
     supplied_testimonies: set[str] = set()
     evidence = {}
 
+    speaker_names = {person["id"]: person["name"] for person in scenario["characters"]}
+
     for name, selected_ids in sections:
         clues = [clue for clue in scenario["clues"] if clue["id"] in selected_ids]
         fact_ids = {fact_id for clue in clues for fact_id in clue["fact_ids"]} - supplied_facts
@@ -45,7 +69,8 @@ def project_investigation_evidence(
                 for fact in scenario["facts"] if fact["id"] in fact_ids
             ],
             "testimonies": [
-                {key: testimony[key] for key in ("id", "speaker_id", "canonical_text")}
+                {**{key: testimony[key] for key in ("id", "speaker_id", "canonical_text")},
+                 "speaker_name": speaker_names[testimony["speaker_id"]]}
                 for testimony in scenario["testimonies"] if testimony["id"] in testimony_ids
             ],
         }

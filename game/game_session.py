@@ -354,7 +354,8 @@ class GameSessionManager:
             result = conversation.analyze_intents(snapshot, question, _intent_vocabulary(current))
             check_current()
             candidates, evidence = GameSessionManager._investigation_materials(current, result.intent_ids)
-            reply = finalize_reply_text(evidence, conversation.reply_with_materials(snapshot, question, evidence))
+            selection = conversation.reply_with_materials(snapshot, question, evidence)
+            reply = finalize_reply_text(evidence, selection)
         return PreparedInvestigation(current.session_id, current.state_version, question, reply, candidates)
 
     def investigation_input(

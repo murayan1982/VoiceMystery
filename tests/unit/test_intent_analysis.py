@@ -163,7 +163,9 @@ class IntentFrameworkBoundaryTests(unittest.TestCase):
         self.assertEqual(len(sessions), 2)
         self.assertNotEqual(root_paths[0], root_paths[1])
         self.assertIn("intent_ids", system_prompts[0])
-        self.assertIn("reply_text", system_prompts[1])
+        self.assertIn("used_fact_ids", system_prompts[1])
+        self.assertIn("insufficient", system_prompts[1])
+        self.assertNotIn("reply_text", system_prompts[1])
         for session in sessions:
             session.ask_result.assert_called_once_with("public data")
             session.close.assert_called_once_with()

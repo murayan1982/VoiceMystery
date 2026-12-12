@@ -278,9 +278,9 @@ class _Controller:
                     conversation = self.conversation
 
                     def reply_work():
-                        reply = conversation.reply_with_materials(snapshot, question, evidence)
+                        selection = conversation.reply_with_materials(snapshot, question, evidence)
                         return PreparedInvestigation(session_id, version, question,
-                                                     finalize_reply_text(evidence, reply), candidates)
+                                                     finalize_reply_text(evidence, selection), candidates)
 
                     self.jobs.put_nowait((generation, "reply", reply_work))
                     self.active = generation

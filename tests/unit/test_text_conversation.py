@@ -17,25 +17,27 @@ from bridge.text_conversation import (
     FrameworkTextProvider, PRIVATE_REQUEST_REPLY, TextConversation, TextConversationError,
 )
 from game.game_session import GameSessionError, GameSessionManager
+from game.investigation_context import INSUFFICIENT_MATERIALS_REPLY
 from tests.fakes.fake_llm import FakeLLM
 from tests.fakes.scripted_response import ScriptedResponse
 
 _CASE = Path(__file__).resolve().parents[2] / "scenarios" / "fixed" / "case_001.json"
 _ROLE = LLMRole.CHARACTER_RESPONDER
 _QUESTION = "書斎の窓の様子を教えてください。"
-_REPLY = "窓は内側から施錠されていました。"
+_REPLY = INSUFFICIENT_MATERIALS_REPLY
 
 
 def _fake(*responses):
     return FakeLLM({_ROLE: responses})
 
 
-def _reply_fields(text=_REPLY, **changes):
-    return dict(reply_text=text, used_fact_ids=[], used_testimony_ids=[], expression="normal") | changes
+def _reply_fields(**changes):
+    mode = "cite" if changes.get("used_fact_ids") or changes.get("used_testimony_ids") else "insufficient"
+    return dict(mode=mode, used_fact_ids=[], used_testimony_ids=[]) | changes
 
 
-def _success(text=_REPLY, **changes):
-    return ScriptedResponse(ResultStatus.SUCCESS, json.dumps(_reply_fields(text, **changes), ensure_ascii=False))
+def _success(**changes):
+    return ScriptedResponse(ResultStatus.SUCCESS, json.dumps(_reply_fields(**changes), ensure_ascii=False))
 
 
 class TextConversationTests(unittest.TestCase):
@@ -45,7 +47,7 @@ class TextConversationTests(unittest.TestCase):
 
     def test_only_allowlisted_public_values_and_current_question_reach_model(self):
         initial = self.manager.start_investigation(self.session, 0)
-        provider = _fake(_success(), _success("公開資料をご確認ください。"))
+        provider = _fake(_success(), _success())
         service = TextConversation(provider)
         self.manager.investigate(self.session, 1, _QUESTION, service.respond)
         current_question = "扉を確認しましたか。"
@@ -57,12 +59,13 @@ class TextConversationTests(unittest.TestCase):
         self.assertEqual(context["public_overview"], initial["public_overview"])
         self.assertEqual(context["location"], initial["location"])
         self.assertEqual(context["character"], {key: initial["character"][key] for key in ("name", "role")})
-        self.assertEqual(context["evidence"], [
-            {"title": clue["title"], "text": clue["canonical_evidence"]} for clue in initial["clues"]
-        ])
+        self.assertEqual(context["evidence"], {
+            "confirmed": {"clues": initial["clues"], "facts": [], "testimonies": []},
+            "candidates": {"clues": [], "facts": [], "testimonies": []},
+        })
         self.assertIn("慎重", context["persona"])
         self.assertEqual(context["question"], current_question)
-        for private in (_QUESTION, _REPLY, self.session, "CASE-001", "CL-001", "CL-002", "prevent_illegal_sale"):
+        for private in (_QUESTION, _REPLY, self.session, "CASE-001", "CL-002", "prevent_illegal_sale"):
             self.assertNotIn(private, request.prompt)
         self.assertNotEqual(request.request_id, provider.calls[0].request_id)
         self.assertEqual(snapshot["clues"], initial["clues"])
@@ -139,9 +142,9 @@ class TextConversationTests(unittest.TestCase):
         before = self.manager.start_investigation(self.session, 0)
         bad_replies = (
             "not JSON", "{}", "[]", '{"reply_text":"a","reply_text":"b"}',
-            json.dumps(_reply_fields(evidence=[])), json.dumps(_reply_fields(None)), json.dumps(_reply_fields(42)),
-            json.dumps(_reply_fields(" \n")), json.dumps(_reply_fields("\ud800")),
-            json.dumps(_reply_fields("😀" * 801)),
+            json.dumps(_reply_fields(evidence=[])), json.dumps(_reply_fields(mode=None)),
+            json.dumps(_reply_fields(mode=42)), json.dumps(_reply_fields(mode=["cite"])),
+            json.dumps(_reply_fields(reply_text="😀" * 801)),
         )
         for raw in bad_replies:
             with self.subTest(raw=raw[:40]):
@@ -160,7 +163,7 @@ class TextConversationTests(unittest.TestCase):
 
     def test_unicode_limits_are_counted_in_codepoints(self):
         before = self.manager.start_investigation(self.session, 0)
-        provider = _fake(_success("😀" * 800))
+        provider = _fake(_success())
         respond = TextConversation(provider).respond
         for invalid in (" \t\n　", "😀" * 1001, "\ud800"):
             with self.assertRaises(TextConversationError) as raised:
@@ -169,7 +172,7 @@ class TextConversationTests(unittest.TestCase):
             self.assertEqual(self.manager.get_state(self.session), before)
         self.assertEqual(provider.call_count, 0)
         state, reply = self.manager.investigate(self.session, 1, "😀" * 1000, respond)
-        self.assertEqual(len(reply), 800)
+        self.assertEqual(reply, INSUFFICIENT_MATERIALS_REPLY)
         self.assertEqual(state["state_version"], 2)
 
 
@@ -248,7 +251,7 @@ class InvestigationPreparationTests(unittest.TestCase):
 
     def test_case_001_provides_confirmed_clue_to_analysis_and_key_candidate_to_reply(self):
         question = "予備鍵の受取記録はありますか。"
-        provider = _preparation_provider(_analysis("ask_key"), _success("記録を確認できます。"))
+        provider = _preparation_provider(_analysis("ask_key"), _success())
         prepared = self.prepare(provider, question)
         canonical = self.official.scenario["clues"][1]["canonical_evidence"]
         self.assertEqual((prepared.session_id, prepared.base_state_version, prepared.question, prepared.reply_text,
@@ -284,7 +287,7 @@ class InvestigationPreparationTests(unittest.TestCase):
         for intents, expected in (((), ()), (("ask_alibi",), ()), (("ask_library",), ()),
                                   (("ask_key", "ask_alibi", "ask_library"), ("CL-002",))):
             with self.subTest(intents=intents):
-                provider = _preparation_provider(_analysis(*intents), _success("モデル本文にCL-005と書いた。"))
+                provider = _preparation_provider(_analysis(*intents), _success())
                 prepared = self.prepare(provider)
                 self.assertEqual(prepared.candidate_clue_ids, expected)
                 prompt = provider.calls[1].prompt
@@ -301,8 +304,8 @@ class InvestigationPreparationTests(unittest.TestCase):
         prompt = provider.calls[1].prompt
         candidate = json.loads(prompt)["evidence"]["candidates"]
         testimony, = candidate["testimonies"]
-        self.assertEqual(set(testimony), {"id", "speaker_id", "canonical_text"})
-        self.assertEqual(testimony["id"], "TS-002")
+        self.assertEqual(set(testimony), {"id", "speaker_id", "speaker_name", "canonical_text"})
+        self.assertEqual((testimony["id"], testimony["speaker_name"]), ("TS-002", "エレナ"))
         self.assertNotIn("truthfulness", prompt)
         self.assertNotIn("contradicts_fact_ids", prompt)
         self.assert_unchanged()
@@ -418,15 +421,18 @@ class InvestigationPreparationTests(unittest.TestCase):
         valid = _reply_fields()
         malformed = [
             "not JSON", json.dumps({"reply_text": _REPLY}), json.dumps(valid | {"extra": None}),
-            json.dumps(valid)[:-1] + ',"expression":"normal"}',
+            json.dumps(valid)[:-1] + ',"mode":"insufficient"}',
             *[json.dumps(valid | fields) for fields in (
                 {"used_fact_ids": ["FT-007"]}, {"used_fact_ids": ["FT-999"]},
-                {"used_fact_ids": ["FT-001", "FT-001"]}, {"used_fact_ids": ["FT-001"] * 25},
+                {"used_fact_ids": ["FT-001", "FT-001"]},
+                {"mode": "cite", "used_fact_ids": ["FT-001", "FT-002", "FT-003", "FT-004", "FT-005"],
+                 "used_testimony_ids": ["TS-002"]},
                 {"used_fact_ids": [None]}, {"used_fact_ids": "FT-001"},
                 {"used_testimony_ids": ["TS-003"]}, {"used_testimony_ids": ["TS-999"]},
                 {"used_testimony_ids": ["TS-002", "TS-002"]}, {"used_testimony_ids": ["TS-002"] * 13},
                 {"used_testimony_ids": [1]}, {"used_testimony_ids": None},
-                {"expression": "happy"}, {"expression": False},
+                {"mode": "happy"}, {"mode": False}, {"mode": "cite"}, {"expression": "normal"},
+                {"mode": "insufficient", "used_fact_ids": ["FT-001"]},
             )],
         ]
         for raw in malformed:
@@ -477,7 +483,7 @@ class InvestigationPreparationTests(unittest.TestCase):
         analysis = ScriptedResponse(ResultStatus.SUCCESS, json.dumps({
             "intent_ids": ["ask_key"], "referenced_clue_ids": [], "interaction_style": "neutral", "confidence": 1,
         }))
-        provider = _preparation_provider(analysis, _success("😀" * 800))
+        provider = _preparation_provider(analysis, _success())
         proposal = self.manager.propose_turn(session_id, 1, "鍵について聞きます。", TextConversation(provider))
         payload = self.manager.commit_turn(session_id, 1, proposal, "large-reply")
         reply = payload["reply_text"]

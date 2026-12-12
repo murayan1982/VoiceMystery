@@ -15,8 +15,9 @@ from bridge.deduction_analysis import DeductionAnalyzer
 from bridge.intent_analysis import IntentAnalyzer, IntentAnalysisError, IntentResult, unique_json_object
 from bridge.provider_contract import LLMProvider, LLMRequest, LLMRole, ProviderResult, ResultStatus
 
+from game.investigation_context import CITATION_LIMIT, ReplySelection, finalize_reply_text
+
 QUESTION_LIMIT = 1000
-REPLY_LIMIT = 800
 PRIVATE_REQUEST_REPLY = "その情報はお話しできません。公開されている資料についてお尋ねください。"
 _PERSONA = "真面目で慎重な口調で話し、公開資料から確認できることと不明なことを区別する。"
 _PRIVATE = re.compile(
@@ -50,23 +51,21 @@ def _valid_reference_ids(value: object, allowed: set[str], limit: int) -> bool:
             and len(set(value)) == len(value))
 
 
-def _reply_text(raw: str, fact_ids: set[str], testimony_ids: set[str]) -> str:
+def _reply_selection(raw: str, fact_ids: set[str], testimony_ids: set[str]) -> ReplySelection:
     try:
         reply = json.loads(raw, object_pairs_hook=unique_json_object)
     except (ValueError, TypeError, RecursionError):
         raise TextConversationError("reply_invalid") from None
-    if not isinstance(reply, dict) or reply.keys() != {"reply_text", "used_fact_ids", "used_testimony_ids", "expression"}:
+    if not isinstance(reply, dict) or reply.keys() != {"mode", "used_fact_ids", "used_testimony_ids"}:
         raise TextConversationError("reply_invalid")
-    text = reply["reply_text"]
-    if not _valid_text(text, REPLY_LIMIT) or any(
-        (ord(char) < 32 and char not in "\t\n\r") or char in "\ufffe\uffff" for char in text
-    ):
+    facts, testimonies = reply["used_fact_ids"], reply["used_testimony_ids"]
+    if (not _valid_reference_ids(facts, fact_ids, CITATION_LIMIT)
+            or not _valid_reference_ids(testimonies, testimony_ids, CITATION_LIMIT)):
         raise TextConversationError("reply_invalid")
-    if (reply["expression"] != "normal"
-            or not _valid_reference_ids(reply["used_fact_ids"], fact_ids, 24)
-            or not _valid_reference_ids(reply["used_testimony_ids"], testimony_ids, 12)):
+    count = len(facts) + len(testimonies)
+    if count > CITATION_LIMIT or reply["mode"] != ("cite" if count else "insufficient"):
         raise TextConversationError("reply_invalid")
-    return text
+    return ReplySelection(frozenset(facts), frozenset(testimonies))
 
 
 class TextConversation:
@@ -101,14 +100,14 @@ class TextConversation:
 
         if intent_vocabulary is not None:
             self.analyze_intents(state, question, intent_vocabulary)
-        evidence = [{"title": clue["title"], "text": clue["canonical_evidence"]} for clue in state["clues"]]
-        return self._generate_reply(state, question, evidence)
+        evidence = {
+            "confirmed": {"clues": state["clues"], "facts": [], "testimonies": []},
+            "candidates": {"clues": [], "facts": [], "testimonies": []},
+        }
+        return finalize_reply_text(evidence, self.reply_with_materials(state, question, evidence))
 
-    def reply_with_materials(self, state: dict, question: str, evidence: dict) -> str:
-        """Request a prepared reply using only the materials projected by the engine."""
-        return self._generate_reply(state, question, evidence)
-
-    def _generate_reply(self, state: dict, question: str, evidence: dict | list) -> str:
+    def reply_with_materials(self, state: dict, question: str, evidence: dict) -> ReplySelection:
+        """Ask which supplied materials to cite, without accepting model-written prose."""
         character = state["character"]
         context = {
             "public_overview": state["public_overview"],
@@ -126,10 +125,9 @@ class TextConversation:
         if (not isinstance(result, ProviderResult) or result.request_id != request.request_id
                 or result.status is not ResultStatus.SUCCESS):
             raise TextConversationError("conversation_unavailable")
-        sections = evidence.values() if isinstance(evidence, dict) else ()
-        fact_ids = {fact["id"] for section in sections for fact in section["facts"]}
-        testimony_ids = {testimony["id"] for section in sections for testimony in section["testimonies"]}
-        return _reply_text(result.value, fact_ids, testimony_ids)
+        fact_ids = {fact["id"] for section in evidence.values() for fact in section["facts"]}
+        testimony_ids = {testimony["id"] for section in evidence.values() for testimony in section["testimonies"]}
+        return _reply_selection(result.value, fact_ids, testimony_ids)
 
 
 class FrameworkTextProvider:

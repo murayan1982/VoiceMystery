@@ -2,10 +2,10 @@
 
 基準日: 2026-12-10 / Phase 1 / 設計ベースライン v0.2
 
-VM-0a〜0eおよびVM-1a〜1hはACCEPTED。Phase 0・1・2はCLOSED。VM-2a〜2hはACCEPTED / CLOSED。ゲーム本体の実装はNOT_STARTED。実API・実機プレイ検証は未実施。
+VM-0a〜0eおよびVM-1a〜1hはACCEPTED。Phase 0・1・2はCLOSED。VM-2a〜2hはACCEPTED / CLOSED。固定事件・テキスト版はWindowsの実ウィンドウとFakeで通しプレイを確認済み。実API送信は未実施。
 
 ## 運用
-NOT_STARTED / READY / DESIGNED / AUTHORIZED / IMPLEMENTED / implemented-awaiting-review / VERIFIED / ACCEPTED / CLOSED / BLOCKED。依存タスク受入後に着手し、実装・コミット・push・公開は個別承認を得る。独立した小規模タスクはまとめてもよい。P番号は当該Phase完了を表す。Phase 3はCOMPLETED / ACCEPTED / CLOSED。Phase 4はREADY / NOT_AUTHORIZED。
+NOT_STARTED / READY / DESIGNED / AUTHORIZED / IMPLEMENTED / implemented-awaiting-review / VERIFIED / ACCEPTED / CLOSED / BLOCKED。依存タスク受入後に着手し、実装・コミット・push・公開は個別承認を得る。独立した小規模タスクはまとめてもよい。P番号は当該Phase完了を表す。Phase 3はCOMPLETED / ACCEPTED / CLOSED。Phase 4はCOMPLETED / ACCEPTED / CLOSED。Phase 5はREADY / NOT_AUTHORIZED。
 
 ## Phase 0: 企画・要件定義（準備）
 
@@ -89,7 +89,7 @@ Phase 3完了証跡。固定事件CASE 001の開始、調査画面、公開情�
 | VM-4g | 推理判定 | 4f | 固定真相と照合 | F007, F025, F026 | ACCEPTED |
 | VM-4h | エンディング | 4g | 3種類の結果 | F008 | ACCEPTED |
 | VM-4i | エラー・競合制御 | 4e,4h | 古い応答排除・復旧 | F055 | ACCEPTED |
-| VM-4j | v0.1.0総合検証 | 4a,4b,4c,4d,4e,4f,4g,4h,4i | リリースゲート合格 | F057 | READY / NOT_AUTHORIZED |
+| VM-4j | v0.1.0総合検証 | 4a,4b,4c,4d,4e,4f,4g,4h,4i | リリースゲート合格 | F057 | ACCEPTED |
 
 VM-4a受入証跡。VM-F015、AIC-01〜03の意図解析部分、AIC-04の明示要求部分を確認した。Fakeで単一・複数・空の意図を確認した。正常時は意図解析と返信生成が各1件。解析失敗時は返信生成0件で、状態と下書きを保持した。秘密の明示要求時は意図解析と返信生成が各0件だった。`ask_library`を受理した場合も`CL-005`は開示されなかった。Windowsで既存178件と追加12件の計190件が合格し、スキップ・未実行は各0件だった。WPFビルドと実ウィンドウでのFake検証も合格した。独立レビューでは実APIを無効にしてPython全113件と`compileall`が合格した。実API送信と実モデルの分類精度は未検証。
 
@@ -111,18 +111,22 @@ VM-4h受入証跡。VM-F008の対象。Fake IPCで0・25・50・75・100点に�
 
 VM-4i受入証跡。VM-F055 / IPC-07〜11・13、INT-01〜03・08・09の対象。Fake IPCで生成中の取消、取消と確定の両順序、確定要求の同一ID再送、調査・推理結果の再同期、終了・新規開始後の遅延応答破棄を確認した。Windowsの実ウィンドウ＋Fakeでは、質問・推理解析の取消と下書き保持、応答消失時の再送と調査・結果画面の復元、ワーカー停止後の再開始を確認したとの報告を受けた。修正版はFWがstdoutをリダイレクト中もIPCの取消成功応答と元要求のcancelled応答を返し、生成解放後に旧候補を公開せず正式状態と履歴を維持した。修正版のWindows WPFビルドは実行報告で合格、独立レビューでは実API無効でPython全245件、`compileall`、`git diff --check`が合格した。実API送信と外部プロバイダー処理自体の中断は未検証。v0.1.0の総合検証はVM-4jで行う。
 
+VM-4j受入証跡。VM-F057は通常起動で診断欄を非表示とし、明示的に有効化した場合だけフェーズ・状態版・確定ターン数・処理状態を表示する。AIC-06はCharacter Responderの出力を許可済み資料IDと応答種別に限定し、矛盾する自由文と許可済みIDを伴う自由文を確定前に拒否する。正常な返信は確定資料から組み立て、表示・履歴・確定再送・再同期で同じ本文を使用する。WindowsのWPFビルドと実ウィンドウ＋FakeによるCASE 001の完全解決・再挑戦は実行報告で合格。独立レビューは実API無効でPython全247件、`compileall`、`git diff --check`が合格した。
+
+Phase 4完了証跡。固定事件・テキスト版のゲートをWindows実機とFakeで確認し、Phase 4をクローズした。実プロバイダー通信、異なるDPI、正式素材での表示はNOT_RUN。配布ZIP、録音、音声割り込みは今回の対象外。タグ作成・公開は未実施。
+
 ## Phase 5: 音声・キャラクター統合（v0.2.0）
 
 | ID | タスク | 依存 | 完了条件 | 主担当機能要件 | 状態 |
 |---|---|---|---|---|---|
-| VM-5a | DesktopMina音声処理移植 | P4 | 音声基盤接続 | — | NOT_STARTED |
+| VM-5a | DesktopMina音声処理移植 | P4 | 音声基盤接続 | — | READY / NOT_AUTHORIZED |
 | VM-5b | マイク入力・STT | 5a | 文字起こし | F029, F030 | NOT_STARTED |
 | VM-5c | TTS・音声再生 | 5a | 再生・停止 | F031, F032 | NOT_STARTED |
 | VM-5d | Push-to-talk | 5b,5c | 手動音声会話 | F033 | NOT_STARTED |
 | VM-5e | ハンズフリー | 5d | 自動ターン | F034 | NOT_STARTED |
 | VM-5f | 音声割り込み | 5e | ヘッドホン割り込み | F035 | NOT_STARTED |
 | VM-5g | ゲーム状態との同期 | 5f | 表示確定と整合 | — | NOT_STARTED |
-| VM-5h | 心理状態管理 | P4 | 心理状態更新 | F018 | NOT_STARTED |
+| VM-5h | 心理状態管理 | P4 | 心理状態更新 | F018 | READY / NOT_AUTHORIZED |
 | VM-5i | 表情制御 | 5h | 表情連動 | F017 | NOT_STARTED |
 | VM-5j | 入力切替・履歴再生 | 5d,5i | 切替・履歴再生 | F036, F038 | NOT_STARTED |
 | VM-5k | 音声設定・異常系復旧 | 5g,5j | 異常から復旧 | F037, F053, F054 | NOT_STARTED |
@@ -176,7 +180,7 @@ VM-4i受入証跡。VM-F055 / IPC-07〜11・13、INT-01〜03・08・09の対象�
 | VM-8i | 開発完了記録 | 8h | 全タスク受入・記録完了 | — | NOT_STARTED |
 
 ## 集計
-承認済みタスク38/83、実装済み機能要件0/57。累計タスク数は準備21、v0.1.0 39、v0.2.0 51、v1.0.0 83。要件IDはVM-Fの省略表記。主担当は追跡用の暫定割当で、受入時は横断的に検証する。
+承認済みタスク39/83、実装済み機能要件0/57。累計タスク数は準備21、v0.1.0 39、v0.2.0 51、v1.0.0 83。要件IDはVM-Fの省略表記。主担当は追跡用の暫定割当で、受入時は横断的に検証する。
 
 ## 非機能要件の主な検証担当
 N001: 3d/4j/6i/7d、N002: 2c/2f/7i/8d、N003: 1e/1f/4j、N004: 4i/5k/7g、N005: 4i/5g/7f、N006: 2g/4j/7k、N007: 1d/6j/7k、N008: 8b/8c/8g、N009: 5b/5k/7i、N010: 2f/6h/7g、N011: 4j/5l/7k、N012: 4d/4e/6g/7c/7i。

@@ -2,7 +2,10 @@
 基準日: 2026-12-10 / Phase 1 / 設計ベースライン v0.2
 
 VM-0a〜0e: ACCEPTED、Phase 0: CLOSED（配置ユーザー確認済み）。VM-1a〜1h: ACCEPTED（会話上の設計承認）、Phase 1: CLOSED（文書配置確認済み）。Phase 2: CURRENT、VM-2a: ACCEPTED / CLOSED。アプリケーション実装・実API・実機検証は未実施。
-5役割: Intent Analyzer（公開情報・中立意図候補→intent_ids/referenced_clue_ids/interaction_style/confidence）、Character Responder（公開情報＋今回許可情報＋正式履歴＋人格→reply_text/used_fact_ids/used_testimony_ids/expression）、Deduction Analyzer（回答と中立語彙→4項目ID、曖昧は不明/確認）、Scenario Generator（条件→候補）、Scenario Reviewer（候補全体→問題点）。後二者v1.0.0。役割・処理単位の短寿命セッション。真相や未開示情報を会話モデルへ渡さない。未採用履歴を再供給しない。推理解析には正解を渡さない。confidenceは補助のみ。
+5役割: Intent Analyzer（公開情報・中立意図候補→intent_ids/referenced_clue_ids/interaction_style/confidence）、Character Responder（v0.1.0では公開情報・今回許可された資料・質問→mode/used_fact_ids/used_testimony_ids）、Deduction Analyzer（回答と中立語彙→4項目ID、曖昧は不明/確認）、Scenario Generator（条件→候補）、Scenario Reviewer（候補全体→問題点）。後二者v1.0.0。役割・処理単位の短寿命セッション。真相や未開示情報を会話モデルへ渡さない。未採用履歴を再供給しない。推理解析には正解を渡さない。confidenceは補助のみ。
+
+
+v0.1.0のCharacter Responderは、確定済み資料と今回の開示候補に含まれる事実・証言だけを参照する。modeがciteなら重複なしで合計1〜5件、insufficientなら両配列は空。自由文や余分なフィールドを含む応答は候補ごと拒否する。新規証拠があるときはシナリオ順の確定文を使う。新規証拠がないときは選択された資料から本文を組み立て、証言には発言者を付ける。資料不足の本文はアプリの定型文とする。公開IPCのreply_textは確定済み本文を表す。
 
 FW create_text_chat_session(..., project_root=ROOT) / ask_result() / close()。JSON出力はアプリ側で厳密に検証、未知ID・型・未許可参照を拒否。意味矛盾検出は完全保証なし。重要証言・資料はシナリオ確定文をゲーム側で表示。安全な定型応答または確定文フォールバック。AIの自由文で証拠登録不可。AIの生成結果を正式履歴へ追加するのはcommit後のみ。最終推理の解析内容をユーザー確認・修正、採点は確定後、正解候補やヒントを確認画面に出さない。
 
