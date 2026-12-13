@@ -9,8 +9,8 @@ namespace VoiceMystery
 {
     internal static class ReplyPlayback
     {
-        internal static async Task PlayAsync(byte[] wav, Task stop, Func<bool> isCurrent, Action playing,
-            Action<Action> registerStop)
+        internal static async Task PlayAsync(byte[] wav, Task stop, Func<bool> isCurrent,
+            Action playbackStarted, Action playbackEnded, Action<Action> registerStop)
         {
             if (!isCurrent())
                 return;
@@ -18,6 +18,14 @@ namespace VoiceMystery
             bool ownsFile = false;
             var player = new MediaPlayer();
             bool playerClosed = false;
+            bool isPlaying = false;
+            Action endPlayback = () =>
+            {
+                if (!isPlaying)
+                    return;
+                isPlaying = false;
+                playbackEnded();
+            };
             Action closePlayer = () =>
             {
                 if (!playerClosed)
@@ -25,6 +33,7 @@ namespace VoiceMystery
                     player.Close();
                     playerClosed = true;
                 }
+                endPlayback();
             };
             registerStop(closePlayer);
             ExceptionDispatchInfo failure = null;
@@ -46,15 +55,21 @@ namespace VoiceMystery
                     try
                     {
                         player.Play();
-                        playing();
+                        isPlaying = true;
+                        playbackStarted();
                     }
                     catch (InvalidOperationException)
                     {
                         finished.TrySetResult(false);
                     }
                 };
-                player.MediaEnded += (sender, args) => finished.TrySetResult(true);
-                player.MediaFailed += (sender, args) => finished.TrySetResult(false);
+                Action<bool> finishPlayback = succeeded =>
+                {
+                    endPlayback();
+                    finished.TrySetResult(succeeded);
+                };
+                player.MediaEnded += (sender, args) => finishPlayback(true);
+                player.MediaFailed += (sender, args) => finishPlayback(false);
                 if (isCurrent())
                 {
                     player.Open(new Uri(path));

@@ -61,6 +61,9 @@ namespace VoiceMystery
         private bool voiceInput;
         private Button startHandsFree, stopHandsFree;
         private string handsFreeSessionId;
+        private CheckBox voiceInterruption;
+        private TaskCompletionSource<bool> latestPlayback;
+        private bool interruptCapture;
         private const string HandsFreeWaiting = "発話待ちです。「質問です」から話してください。";
         private TextBlock latestReplyView;
         private StackPanel evidenceView;
@@ -280,7 +283,7 @@ namespace VoiceMystery
         private bool OwnsSpeechView(PublicSession owner, HistoryView view, TaskCompletionSource<bool> cancellation)
         {
             return ShowsInvestigation(owner) && ReferenceEquals(speechCancellation, cancellation)
-                && ReferenceEquals(historyView, view) && !recording.IsRecording;
+                && ReferenceEquals(historyView, view) && (!recording.IsRecording || interruptCapture);
         }
 
         private bool ShowsInvestigation(PublicSession owner)
@@ -313,8 +316,24 @@ namespace VoiceMystery
                     SetStatus("読み上げを取り消しました。");
                     return;
                 }
-                await ReplyPlayback.PlayAsync(wav, cancellation.Task,
-                    () => IsCurrentSpeech(owner, view, cancellation), () => SetStatus("読み上げ中です…"),
+                await ReplyPlayback.PlayAsync(wav, cancellation.Task, () => IsCurrentSpeech(owner, view, cancellation),
+                    () =>
+                    {
+                        SetStatus("読み上げ中です…");
+                        if (view == null && turn == owner.TurnCount)
+                        {
+                            latestPlayback = cancellation;
+                            TryListenHandsFree();
+                        }
+                    },
+                    () =>
+                    {
+                        if (ReferenceEquals(latestPlayback, cancellation))
+                        {
+                            latestPlayback = null;
+                            ReleaseInterruptCapture();
+                        }
+                    },
                     stop => stopReplyPlayback = stop);
                 if (IsCurrentSpeech(owner, view, cancellation))
                     SetStatus("");
@@ -838,6 +857,18 @@ namespace VoiceMystery
             }, false);
             recordingControls.Children.Add(startHandsFree);
             recordingControls.Children.Add(stopHandsFree);
+            voiceInterruption = new CheckBox
+            {
+                Content = "ヘッドホン使用・音声割り込み",
+                Foreground = TextBrush,
+                FontSize = 17,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 12, 10)
+            };
+            AutomationProperties.SetAutomationId(voiceInterruption, "VoiceInterruption");
+            voiceInterruption.Checked += (sender, args) => TryListenHandsFree();
+            voiceInterruption.Unchecked += (sender, args) => ReleaseInterruptCapture();
+            recordingControls.Children.Add(voiceInterruption);
             draftNotice = Label("質問は1,000文字以内で入力してください。", 16, StatusBrush);
             draftNotice.VerticalAlignment = VerticalAlignment.Center;
             controls.Children.Add(draftNotice);
@@ -967,8 +998,11 @@ namespace VoiceMystery
 
         private void TryListenHandsFree()
         {
+            bool duringPlayback = latestPlayback != null && ReferenceEquals(latestPlayback, speechCancellation)
+                && !latestPlayback.Task.IsCompleted && voiceInterruption != null && voiceInterruption.IsChecked == true;
             if (handsFreeSessionId == null || !voiceInput || !IsActive || closing || activeOperation != null
-                || speechCancellation != null || sttCancellation != null || questionDraft == null || historyView != null
+                || (speechCancellation != null && !duringPlayback) || sttCancellation != null
+                || questionDraft == null || historyView != null
                 || session == null || session.Id != handsFreeSessionId || session.Phase != "INVESTIGATING"
                 || !recording.CanStart)
                 return;
@@ -976,7 +1010,9 @@ namespace VoiceMystery
             try
             {
                 recording.StartHandsFree();
-                SetStatus(HandsFreeWaiting);
+                interruptCapture = duringPlayback;
+                if (!duringPlayback)
+                    SetStatus(HandsFreeWaiting);
             }
             catch (InvalidOperationException)
             {
@@ -986,11 +1022,21 @@ namespace VoiceMystery
             RefreshRecordingControls();
         }
 
+        private void ReleaseInterruptCapture()
+        {
+            if (!interruptCapture)
+                return;
+            interruptCapture = false;
+            recording.Cancel();
+            RefreshRecordingControls();
+        }
+
         private bool StopHandsFree()
         {
             if (handsFreeSessionId == null)
                 return false;
             handsFreeSessionId = null;
+            interruptCapture = false;
             CancelRecording();
             return true;
         }
@@ -1008,6 +1054,12 @@ namespace VoiceMystery
                 StopHandsFree();
                 SetStatus("マイクの入力が途切れました。");
                 return;
+            }
+            if (interruptCapture && (recording.IsSpeaking || wav != null))
+            {
+                // Transfer the live capture before closing the player so it retains the leading audio.
+                interruptCapture = false;
+                StopSpeech();
             }
             if (wav != null)
             {
@@ -1255,6 +1307,7 @@ namespace VoiceMystery
             questionDraft = null;
             sendQuestion = null;
             recordingControls = null;
+            voiceInterruption = null;
             draftNotice = null;
             content.Children.Clear();
             actions.Children.Clear();
