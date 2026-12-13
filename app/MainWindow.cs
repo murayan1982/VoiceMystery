@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
@@ -25,6 +26,16 @@ namespace VoiceMystery
         private static readonly string[] DeductionLabels = { "人物", "方法", "動機", "最初の隠し場所" };
         private static readonly string[] DeductionFieldIds = { "Actor", "Method", "Motive", "Location" };
 
+        private static readonly Dictionary<string, string> ElenaPortraits = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            { "normal", "normal.png" },
+            { "smile", "smile.png" },
+            { "surprised", "surprised.png" },
+            { "worried", "worried.png" },
+            { "angry", "angry.png" },
+            { "thinking", "thinking.png" }
+        };
+
         private readonly SessionClient client = new SessionClient();
         private readonly Grid pageHost = new Grid();
         private readonly StackPanel content = new StackPanel { MaxWidth = 840 };
@@ -47,6 +58,7 @@ namespace VoiceMystery
         private Button startRecording, stopRecording, cancelRecording, pushToTalk;
         private TextBlock latestReplyView;
         private StackPanel evidenceView;
+        private ContentControl portraitView;
         private enum PttInput { None, Mouse, Space }
         private PttInput pttInput;
         private readonly RecordingCapture recording = new RecordingCapture(new WinMmWaveInput());
@@ -98,6 +110,7 @@ namespace VoiceMystery
                 if (generationCancellation != null && generationCancellation.TrySetResult(true))
                 {
                     cancelGeneration.IsEnabled = false;
+                    UpdatePortrait();
                     SetStatus("取り消しています…");
                 }
             }, false);
@@ -582,10 +595,14 @@ namespace VoiceMystery
             };
             string background = session.BackgroundAssetId == "bg_manor_study"
                 ? Path.Combine("assets", "backgrounds", "manor_study.png") : null;
-            string portrait = session.Character.PortraitAssetId == "portrait_elena_normal"
-                ? Path.Combine("assets", "characters", "elena", "normal.png") : null;
             stage.Children.Add(BackgroundVisual(background, session.Location));
-            stage.Children.Add(PortraitVisual(portrait, session.Character.Name));
+            portraitView = new ContentControl
+            {
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                VerticalContentAlignment = VerticalAlignment.Stretch
+            };
+            stage.Children.Add(portraitView);
+            UpdatePortrait();
             panel.Children.Add(stage);
 
             var name = Label(session.Character.Name, 22, TextBrush);
@@ -610,9 +627,26 @@ namespace VoiceMystery
             return label;
         }
 
-        private static FrameworkElement PortraitVisual(string path, string name)
+        private void UpdatePortrait(string expression = null)
         {
-            BitmapSource source = LoadPng(path);
+            if (portraitView == null || session == null || session.Phase != "INVESTIGATING")
+                return;
+
+            BitmapSource source = null;
+            if (session.Character.PortraitAssetId == "portrait_elena_normal")
+            {
+                string selected = expression ?? session.ExpressionId;
+                string fileName;
+                if (ElenaPortraits.TryGetValue(selected, out fileName))
+                    source = LoadPng(Path.Combine("assets", "characters", "elena", fileName));
+                if (source == null && selected != "normal")
+                    source = LoadPng(Path.Combine("assets", "characters", "elena", ElenaPortraits["normal"]));
+            }
+            portraitView.Content = PortraitVisual(source, session.Character.Name);
+        }
+
+        private static FrameworkElement PortraitVisual(BitmapSource source, string name)
+        {
             if (source != null)
             {
                 var image = AssetImage(source, name, "PortraitImage", Stretch.Uniform);
@@ -715,9 +749,9 @@ namespace VoiceMystery
                 string question = input.Text;
                 BeginOperation("返信を待っています…", async () =>
                 {
-                    SessionResponse response = await WithGenerationCancellation(
-                        (cancellation, ended) => client.InvestigateAsync(session, question, cancellation, ended));
-                    if (ShowConfirmedReply(response))
+                    PublicSession owner = session;
+                    if (await WithGenerationCancellation((cancellation, ended) =>
+                        InvestigateWithPortraitAsync(owner, question, cancellation, ended)))
                         input.Clear();
                 });
             };
@@ -740,6 +774,22 @@ namespace VoiceMystery
             panel.Children.Add(recordingNotice);
             UpdateDraftControls();
             return panel;
+        }
+
+        private async Task<bool> InvestigateWithPortraitAsync(PublicSession owner, string question, Task cancellation, Action ended)
+        {
+            ContentControl view = portraitView;
+            UpdatePortrait("thinking");
+            try
+            {
+                SessionResponse response = await client.InvestigateAsync(owner, question, cancellation, ended);
+                return ReferenceEquals(view, portraitView) && ReferenceEquals(owner, session) && ShowConfirmedReply(response);
+            }
+            finally
+            {
+                if (ReferenceEquals(view, portraitView) && ReferenceEquals(owner, session))
+                    UpdatePortrait();
+            }
         }
 
         private bool ShowConfirmedReply(SessionResponse response)
@@ -917,8 +967,8 @@ namespace VoiceMystery
                 actions.IsEnabled = !closing;
                 SetRecordingStatus("録音を取り消しました。");
             }
-            if (sttCancellation != null)
-                sttCancellation.TrySetResult(true);
+            if (sttCancellation != null && sttCancellation.TrySetResult(true))
+                UpdatePortrait();
             RefreshRecordingControls();
         }
 
@@ -978,13 +1028,12 @@ namespace VoiceMystery
                     {
                         SetStatus("返信を待っています…");
                         submittingQuestion = true;
-                        SessionResponse response = await client.InvestigateAsync(owner, text, cancellation.Task, () =>
+                        await InvestigateWithPortraitAsync(owner, text, cancellation.Task, () =>
                         {
                             // The next step commits the verified proposal. Cancellation is available up to this point.
                             sttCancellation = null;
                             UpdateDraftControls();
                         });
-                        ShowConfirmedReply(response);
                     }
                     else
                     {
@@ -1022,6 +1071,7 @@ namespace VoiceMystery
         private void ResetPage(string title, string automationId)
         {
             RemoveHistory();
+            portraitView = null;
             questionDraft = null;
             sendQuestion = null;
             draftNotice = null;
@@ -1075,6 +1125,7 @@ namespace VoiceMystery
         private void SetSession(PublicSession snapshot)
         {
             session = snapshot;
+            UpdatePortrait();
             UpdateDiagnostics();
         }
 
@@ -1096,8 +1147,7 @@ namespace VoiceMystery
             status.Visibility = text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         }
 
-        private async Task<SessionResponse> WithGenerationCancellation(
-            Func<Task, Action, Task<SessionResponse>> operation)
+        private async Task<T> WithGenerationCancellation<T>(Func<Task, Action, Task<T>> operation)
         {
             var cancellation = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             generationCancellation = cancellation;
@@ -1183,6 +1233,7 @@ namespace VoiceMystery
                 return;
 
             closing = true;
+            UpdatePortrait();
             StopSpeech();
             CancelRecording();
             UpdateDiagnostics();

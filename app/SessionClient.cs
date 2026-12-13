@@ -51,11 +51,12 @@ namespace VoiceMystery
         internal readonly string Overview;
         internal readonly string Location;
         internal readonly string BackgroundAssetId;
+        internal readonly string ExpressionId;
         internal readonly PublicCharacter Character;
         internal readonly IList<PublicClue> Clues;
 
         internal PublicSession(string id, int version, int turnCount, string phase, string title, string overview,
-            string location, string backgroundAssetId, PublicCharacter character, IList<PublicClue> clues)
+            string location, string backgroundAssetId, string expressionId, PublicCharacter character, IList<PublicClue> clues)
         {
             Id = id;
             Version = version;
@@ -65,6 +66,7 @@ namespace VoiceMystery
             Overview = overview;
             Location = location;
             BackgroundAssetId = backgroundAssetId;
+            ExpressionId = expressionId;
             Character = character;
             Clues = clues;
         }
@@ -750,7 +752,10 @@ namespace VoiceMystery
                 payload = investigation["state"];
             }
             var state = Object(payload, "session_id", "scenario_id", "phase", "state_version", "turn_count",
-                "title", "public_overview", "location", "background_asset_id", "character", "clues");
+                "title", "public_overview", "location", "background_asset_id", "expression_id", "character", "clues");
+            string expressionId = Text(state["expression_id"]);
+            Require(expressionId == "normal" || expressionId == "smile" || expressionId == "surprised"
+                || expressionId == "worried" || expressionId == "angry");
             var character = Object(state["character"], "id", "name", "role", "portrait_asset_id");
             var publicCharacter = new PublicCharacter(Text(character["id"]), Text(character["name"]),
                 Text(character["role"]), Text(character["portrait_asset_id"]));
@@ -825,7 +830,7 @@ namespace VoiceMystery
             }
             Require(phase == "INVESTIGATING" || clues.Count == 0);
             var snapshot = new PublicSession(id, version, turnCount, phase, Text(state["title"]), Text(state["public_overview"]),
-                Text(state["location"]), backgroundAssetId, publicCharacter, clues.AsReadOnly());
+                Text(state["location"]), backgroundAssetId, expressionId, publicCharacter, clues.AsReadOnly());
             return new SessionResponse(snapshot, replyText, proposalId: deductionProposal,
                 interpretation: interpretation, score: score, ending: ending);
         }

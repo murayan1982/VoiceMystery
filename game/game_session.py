@@ -82,6 +82,18 @@ class _Psychology:
     agitation: int = 10
     confirmed_questions: frozenset[str] = field(default_factory=frozenset, repr=False)
 
+    @property
+    def expression_id(self) -> str:
+        if self.wariness >= 85 and self.agitation >= 70:
+            return "angry"
+        if self.agitation >= 55 or self.wariness >= 75:
+            return "worried"
+        if self.agitation >= 35:
+            return "surprised"
+        if self.trust >= 55 and self.wariness <= 45 and self.agitation <= 25:
+            return "smile"
+        return "normal"
+
     def after_question(self, question: str, interaction_style: str | None) -> "_Psychology":
         key = " ".join(normalize("NFKC", question).split()).casefold()
         if key in self.confirmed_questions:
@@ -166,6 +178,7 @@ def _public_state(session: _Session) -> dict[str, JsonValue]:
         "public_overview": scenario["public_overview"],
         "location": world["location"],
         "background_asset_id": world["background_asset_id"],
+        "expression_id": session.psychology.expression_id,
         "character": {key: character[key] for key in ("id", "name", "role", "portrait_asset_id")},
         "clues": clues,
     }

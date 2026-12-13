@@ -610,6 +610,8 @@ class PsychologyTests(unittest.TestCase):
         provider = _preparation_provider(_analysis("ask_key", style="polite"), _success())
         proposal = self.manager.propose_turn(self.session_id, 2, "Where is the key?", TextConversation(provider))
         committed = self.manager.commit_turn(self.session_id, 2, proposal, "private-state")
+        for call in provider.calls:
+            self.assertNotIn("expression_id", json.loads(call.prompt))
         surfaces = (
             self.manager.get_state(self.session_id),
             self.manager.get_history(self.session_id, 3),

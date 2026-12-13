@@ -19,7 +19,7 @@ _BRIDGE = _ROOT / "bridge" / "session_ipc.py"
 _ENVELOPE = {"protocol_version", "request_id", "session_id", "status", "state_version", "payload"}
 _PUBLIC = {
     "session_id", "scenario_id", "phase", "state_version", "turn_count", "title", "public_overview",
-    "location", "background_asset_id", "character", "clues",
+    "location", "background_asset_id", "expression_id", "character", "clues",
 }
 _CASE = json.loads((_ROOT / "scenarios" / "fixed" / "case_001.json").read_text(encoding="utf-8"))
 _LOCK_FACT = _CASE["facts"][1]["canonical_text"]
@@ -241,6 +241,52 @@ class _SessionIPCProcess(unittest.TestCase):
             "protocol_version": 1, "request_id": request_id, "session_id": None,
             "status": "error", "state_version": None, "payload": {"code": code},
         })
+
+
+class ExpressionIPCTests(_SessionIPCProcess):
+    worker = ["-c", _TURN_WORKER.replace("interaction_style='neutral'", "interaction_style='contradiction'"), str(_ROOT)]
+
+    def test_expression_tracks_only_committed_state_and_survives_recovery(self):
+        briefing = self._game("new_game")
+        session_id = briefing["session_id"]
+        state = self._game("start_investigation", session_id=session_id, expected_state_version=0)
+        self.assertEqual((briefing["expression_id"], state["expression_id"]), ("normal", "normal"))
+        for index in range(7):
+            request = self._request("investigate", session_id=session_id,
+                                    expected_state_version=state["state_version"], payload={"text": f"Question {index}"})
+            state = self._investigate(request)["payload"]["state"]
+            self.assertEqual(state["expression_id"], "normal")
+
+        request = self._request("investigate", session_id=session_id,
+                                expected_state_version=state["state_version"], payload={"text": "Test expression change"})
+        pending = self._propose(request)
+        self.assertEqual(self._game("get_state", session_id=session_id), state)
+        cancel = dict(pending, command="cancel_turn", request_id=str(uuid4()))
+        self.assertEqual(self._send(cancel)["status"], "ok")
+        self._assert_error(self._send(pending), "proposal_mismatch", pending["request_id"])
+        self.assertEqual(self._game("get_state", session_id=session_id), state)
+
+        invalid = dict(request, request_id=str(uuid4()), payload={"text": "不正JSON"})
+        self._assert_error(self._send(invalid), "reply_invalid", invalid["request_id"])
+        self.assertEqual(self._game("get_state", session_id=session_id), state)
+        commit = self._propose(dict(request, request_id=str(uuid4())))
+        response = self._send(commit)
+        confirmed = response["payload"]["state"]
+        self.assertEqual(response["status"], "ok")
+        self.assertEqual(confirmed["expression_id"], "worried")
+        self.assertEqual(confirmed["turn_count"], 8)
+        self.assertEqual(set(confirmed), _PUBLIC)
+        self.assertEqual(self._send(commit), response)
+        self.assertEqual(self._game("get_state", session_id=session_id), confirmed)
+        recovery = self._send(self._request("get_state", session_id=session_id, payload={"recover": True}))
+        self.assertEqual(recovery["payload"], response["payload"])
+
+        pending_old = self._propose(dict(request, request_id=str(uuid4()),
+                                         expected_state_version=confirmed["state_version"]))
+        fresh = self._game("new_game")
+        self.assertEqual(fresh["expression_id"], "normal")
+        self._assert_error(self._send(pending_old), "session_mismatch", pending_old["request_id"])
+        self.assertEqual(self._game("get_state", session_id=fresh["session_id"]), fresh)
 
 
 class SessionIPCTests(_SessionIPCProcess):

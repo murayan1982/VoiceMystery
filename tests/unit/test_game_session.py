@@ -9,12 +9,38 @@ from unittest.mock import patch
 from uuid import UUID
 
 from game.clue_state import ClueState
-from game.game_session import GameSessionError, GameSessionManager
+from game.game_session import GameSessionError, GameSessionManager, _Psychology
 from game.scenario_schema import ScenarioSchemaError
 from game.scenario_validation import ScenarioValidationError, load_validated_scenario
 from tests.unit.test_scenario_validation import _valid_scenario
 
 _CASE_001 = Path(__file__).resolve().parents[2] / "scenarios" / "fixed" / "case_001.json"
+
+
+class ExpressionTests(unittest.TestCase):
+    def test_initial_expression_is_normal(self):
+        self.assertEqual(_Psychology().expression_id, "normal")
+
+    def test_expression_thresholds_and_priority(self):
+        cases = (
+            ((55, 45, 25), "smile"),
+            ((54, 45, 25), "normal"),
+            ((55, 46, 25), "normal"),
+            ((55, 45, 26), "normal"),
+            ((55, 45, 34), "normal"),
+            ((55, 45, 35), "surprised"),
+            ((55, 45, 54), "surprised"),
+            ((55, 45, 55), "worried"),
+            ((55, 74, 25), "normal"),
+            ((55, 75, 25), "worried"),
+            ((55, 75, 35), "worried"),
+            ((55, 84, 70), "worried"),
+            ((55, 85, 69), "worried"),
+            ((55, 85, 70), "angry"),
+        )
+        for values, expression in cases:
+            with self.subTest(values=values):
+                self.assertEqual(_Psychology(*values).expression_id, expression)
 
 
 class GameSessionTests(unittest.TestCase):
@@ -274,7 +300,7 @@ class GameSessionTests(unittest.TestCase):
             with self.subTest(phase=state["phase"]):
                 self.assertEqual(set(state), {
                     "session_id", "scenario_id", "phase", "state_version", "turn_count", "title",
-                    "public_overview", "location", "background_asset_id", "character", "clues",
+                    "public_overview", "location", "background_asset_id", "expression_id", "character", "clues",
                 })
                 self.assertEqual(set(state["character"]), {"id", "name", "role", "portrait_asset_id"})
                 self.assertEqual(state["character"]["id"], "elena")
