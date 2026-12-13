@@ -17,6 +17,7 @@ from game.game_session import GameSessionError, GameSessionManager
 from game.investigation_context import PreparedInvestigation, finalize_reply_text
 from game.scenario_schema import ScenarioSchemaError
 from game.scenario_validation import ScenarioValidationError
+from bridge.config import ConfigurationError, load_config
 from bridge.deduction_analysis import DeductionAnalysisError, valid_answers
 from bridge.text_conversation import FrameworkTextProvider, TextConversation, TextConversationError, valid_question
 
@@ -32,7 +33,8 @@ _VERSION = 1
 _KEYS = {"protocol_version", "request_id", "session_id", "expected_state_version", "command", "payload"}
 _COMMANDS = {"new_game", "start_investigation", "investigate", "commit_turn", "cancel_turn",
              "get_state", "get_history", "start_deduction", "return_to_investigation", "close_game", "shutdown",
-             "evaluate_deduction", "cancel_deduction", "commit_deduction", "cancel_generation", "transcribe", "synthesize"}
+             "evaluate_deduction", "cancel_deduction", "commit_deduction", "cancel_generation", "transcribe", "synthesize",
+             "voice_status"}
 _GENERATION_COMMANDS = {"investigate", "evaluate_deduction", "transcribe", "synthesize"}
 
 
@@ -137,7 +139,7 @@ def _handle(controller, line):
     if command not in _COMMANDS:
         return _error(request_id, "unknown_command")
 
-    if command in ("new_game", "shutdown"):
+    if command in ("new_game", "shutdown", "voice_status"):
         if session_id is not None or expected is not None:
             return _error(request_id, "invalid_request")
     elif session_id is None or (expected is None) != (command == "get_state"):
@@ -150,6 +152,8 @@ def _handle(controller, line):
             manager.reject_committed_request_reuse(request_id)
         if command == "shutdown":
             return _response(request_id, "ok", {}), True
+        if command == "voice_status":
+            return _response(request_id, "ok", _voice_status(controller)), False
         if command == "get_history":
             history = manager.get_history(session_id, expected, payload["before_turn"])
             return _response(request_id, "ok", history, session_id, expected), False
@@ -196,6 +200,49 @@ def _handle(controller, line):
         if command != "return_to_investigation":
             controller.generation_ids.clear()
     return _response(request_id, "ok", state, state["session_id"], state["state_version"]), False
+
+
+def _voice_status(controller):
+    """Report only allowlisted labels and status codes, without opening a provider."""
+    try:
+        config = load_config()
+    except ConfigurationError:
+        return {
+            "stt": {"provider": "openai", "settings": "configuration_error", "availability": "configuration_error"},
+            "tts": {"provider": "unknown", "settings": "configuration_error", "availability": "configuration_error"},
+        }
+
+    def status(provider, configured, enabled, test_connected):
+        if test_connected:
+            availability = "test_available"
+        elif provider == "unknown":
+            availability = "unsupported_provider"
+        elif not configured:
+            availability = "not_configured"
+        elif not enabled:
+            availability = "execution_disabled"
+        else:
+            availability = "not_connected"
+        return {"provider": provider, "settings": "configured" if configured else "not_configured",
+                "availability": availability}
+
+    tts_provider = ("elevenlabs" if config.framework_voice_output_provider.strip().lower() == "elevenlabs"
+                    else "unknown")
+    try:
+        voices = json.loads(config.get_secret("VOICE_MASTER") or "[]")
+    except (ValueError, RecursionError):
+        voices = []
+    has_voice = isinstance(voices, list) and any(
+        isinstance(voice, dict) and isinstance(voice.get("id"), str) and voice["id"].strip()
+        for voice in voices
+    )
+    return {
+        "stt": status("openai", bool(config.get_secret("OPENAI_API_KEY").strip()), config.allow_real_api,
+                      controller.voice is not None),
+        "tts": status(tts_provider, tts_provider != "unknown" and
+                      bool(config.get_secret("ELEVENLABS_API_KEY").strip()) and has_voice,
+                      config.allow_real_tts, controller.voice is not None and controller.resolve_test_audio is not None),
+    }
 
 
 class _Controller:

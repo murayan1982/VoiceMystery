@@ -24,6 +24,7 @@ def tone_wav():
 
 _SPEECH_WORKER = _DEDUCTION_WORKER.rsplit("raise SystemExit", 1)[0] + """
 from time import monotonic, sleep
+from bridge.config import load_config
 from bridge.provider_contract import AudioArtifactRef, FakeAudioRef
 from bridge.voice_processing import VoiceProcessor
 from tests.fakes.fake_stt import FakeSTT
@@ -51,6 +52,7 @@ def resolve_test_audio(ref):
         raise ValueError
     return tone_wav()
 
+session_ipc.load_config = lambda: load_config(app_root=Path.cwd(), fw_root=Path.cwd(), environ={})
 voice = VoiceProcessor(FakeSTT([ScriptedResponse(ResultStatus.SUCCESS, "質問の下書き")]), SpeechProvider())
 raise SystemExit(session_ipc.main(TextConversation(Provider()), voice=voice, resolve_test_audio=resolve_test_audio))
 """
@@ -78,6 +80,17 @@ class ReplyPlaybackIPCTests(_SessionIPCProcess):
 
     def _error(self, request, code):
         self._assert_error(self._send(request), code, request["request_id"])
+
+    def test_voice_status_reports_test_availability_without_opening_a_game(self):
+        request = self._request("voice_status")
+        response = self._send(request)
+        self.assertEqual((response["status"], response["session_id"], response["state_version"]), ("ok", None, None))
+        self.assertEqual(set(response["payload"]), {"stt", "tts"})
+        for status in response["payload"].values():
+            self.assertEqual(set(status), {"provider", "settings", "availability"})
+            self.assertEqual(status["availability"], "test_available")
+        self._error(self._request("voice_status", payload={"key": "arbitrary"}), "invalid_request")
+        self.assertFalse((self.worker_directory / "speech_calls").exists())
 
     def test_confirmed_turns_use_their_own_reply_and_state_does_not_change(self):
         initial = self._start()

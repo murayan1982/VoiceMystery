@@ -37,6 +37,9 @@ namespace VoiceMystery
         };
 
         private readonly SessionClient client = new SessionClient();
+        private AudioSettings audioSettings = AudioSettings.Load(AudioSettings.UserPath);
+        private PublicSession pendingAutoRead;
+        private bool speechIsAutomatic;
         private readonly Grid pageHost = new Grid();
         private readonly StackPanel content = new StackPanel { MaxWidth = 840 };
         private readonly WrapPanel actions = new WrapPanel { Margin = new Thickness(0, 22, 0, 0) };
@@ -195,8 +198,91 @@ namespace VoiceMystery
         {
             ResetPage("設定", "SettingsHeading");
             AddText("事件形式　固定事件（CASE 001）", "ScenarioSetting");
-            AddText("対話形式　テキスト", "InputSetting");
+            AddText("対話形式　テキスト・音声", "InputSetting");
+            var volume = Label("", 19, TextBrush);
+            AutomationProperties.SetAutomationId(volume, "AudioVolumeValue");
+            Action displayVolume = () => volume.Text = "音量 " + audioSettings.Volume + " / 100";
+            displayVolume();
+            InsertContent(volume);
+            var slider = new Slider
+            {
+                Minimum = 0, Maximum = 100, Value = audioSettings.Volume, TickFrequency = 1,
+                IsSnapToTickEnabled = true, SmallChange = 1, LargeChange = 10, MaxWidth = 420,
+                HorizontalAlignment = HorizontalAlignment.Stretch, Margin = new Thickness(0, 8, 0, 12)
+            };
+            AutomationProperties.SetAutomationId(slider, "AudioVolume");
+            AutomationProperties.SetLabeledBy(slider, volume);
+            slider.ValueChanged += (sender, args) =>
+            {
+                ApplyAudioSettings(new AudioSettings((int)slider.Value, audioSettings.AutoRead));
+                displayVolume();
+            };
+            InsertContent(slider);
+            InsertContent(CreateAutoReadToggle("AutoReadSetting"));
+
+            var stt = Label("STTの設定を確認しています…", 19, TextBrush);
+            var tts = Label("TTSの設定を確認しています…", 19, TextBrush);
+            AutomationProperties.SetAutomationId(stt, "SttProviderStatus");
+            AutomationProperties.SetAutomationId(tts, "TtsProviderStatus");
+            InsertContent(stt);
+            InsertContent(tts);
             AddAction("タイトルに戻る", "SettingsBack", ShowTitle, true);
+            BeginOperation("", async () =>
+            {
+                VoiceStatus voice = await client.GetVoiceStatusAsync();
+                if (!closing)
+                {
+                    stt.Text = FormatVoiceStatus("音声認識（STT）", voice.Stt);
+                    tts.Text = FormatVoiceStatus("読み上げ（TTS）", voice.Tts);
+                }
+            });
+        }
+
+        private CheckBox CreateAutoReadToggle(string automationId)
+        {
+            var toggle = new CheckBox
+            {
+                Content = "自動読み上げ", IsChecked = audioSettings.AutoRead, FontSize = 17,
+                Foreground = TextBrush, Margin = new Thickness(0, 10, 12, 10)
+            };
+            AutomationProperties.SetAutomationId(toggle, automationId);
+            RoutedEventHandler update = (sender, args) =>
+                ApplyAudioSettings(new AudioSettings(audioSettings.Volume, toggle.IsChecked == true));
+            toggle.Checked += update;
+            toggle.Unchecked += update;
+            return toggle;
+        }
+
+        private void ApplyAudioSettings(AudioSettings settings)
+        {
+            audioSettings = settings;
+            if (!settings.AutoRead)
+            {
+                pendingAutoRead = null;
+                if (speechIsAutomatic)
+                    StopSpeech(true);
+            }
+            if (!settings.Save(AudioSettings.UserPath))
+                SetStatus("音声設定を保存できませんでした。この起動中は変更した設定を使います。");
+        }
+
+        private static string FormatVoiceStatus(string label, VoiceProviderStatus status)
+        {
+            string provider = status.Provider == "openai" ? "OpenAI"
+                : status.Provider == "elevenlabs" ? "ElevenLabs" : "未確認";
+            string configuration = status.Settings == "configured" ? "設定あり"
+                : status.Settings == "not_configured" ? "未設定" : "設定を確認できません";
+            string availability;
+            switch (status.Availability)
+            {
+                case "test_available": availability = "利用可（テスト接続）"; break;
+                case "not_configured": availability = "利用不可（未設定）"; break;
+                case "execution_disabled": availability = "利用不可（実行無効）"; break;
+                case "not_connected": availability = "利用不可（未接続）"; break;
+                case "unsupported_provider": availability = "利用不可（非対応の設定）"; break;
+                default: availability = "利用不可（設定確認エラー）"; break;
+            }
+            return label + "　" + provider + "　" + configuration + "　" + availability;
         }
 
         private void ShowBriefing()
@@ -229,6 +315,7 @@ namespace VoiceMystery
             stopSpeech = CreateAction("停止", "StopSpeech", () => StopSpeech(true), false);
             voiceControls.Children.Add(speakReply);
             voiceControls.Children.Add(stopSpeech);
+            voiceControls.Children.Add(CreateAutoReadToggle("AutoReadInvestigation"));
             InsertContent(voiceControls);
             latestReplyView = latestReply;
             evidenceView = evidence;
@@ -246,7 +333,12 @@ namespace VoiceMystery
                 SpeakTurn(session.TurnCount);
         }
 
-        private async void SpeakTurn(int turn)
+        private void SpeakTurn(int turn)
+        {
+            StartSpeech(turn, automatic: false);
+        }
+
+        private async void StartSpeech(int turn, bool automatic)
         {
             PublicSession owner = session;
             if (closing || activeOperation != null || (recording.IsRecording && !recording.IsHandsFree) || owner == null
@@ -258,6 +350,7 @@ namespace VoiceMystery
             StopSpeech();
             var cancellation = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             speechCancellation = cancellation;
+            speechIsAutomatic = automatic;
             if (recording.IsHandsFree)
             {
                 recording.Cancel();
@@ -273,6 +366,7 @@ namespace VoiceMystery
                 {
                     speechTask = null;
                     speechCancellation = null;
+                    speechIsAutomatic = false;
                     UpdateDraftControls();
                     TryListenHandsFree();
                 }
@@ -321,7 +415,7 @@ namespace VoiceMystery
                     SetStatus("読み上げを取り消しました。");
                     return;
                 }
-                await ReplyPlayback.PlayAsync(wav, cancellation.Task, () => IsCurrentSpeech(owner, view, cancellation),
+                await ReplyPlayback.PlayAsync(wav, audioSettings.Volume, cancellation.Task, () => IsCurrentSpeech(owner, view, cancellation),
                     () =>
                     {
                         SetStatus("読み上げ中です…");
@@ -348,6 +442,7 @@ namespace VoiceMystery
                 if (IsCurrentSpeech(owner, view, cancellation))
                     SetStatus(error.Code == "tts_timeout"
                         ? "読み上げ音声の生成がタイムアウトしました。もう一度試せます。"
+                        : error.Code == "tts_unavailable" ? "読み上げは利用できません。テキストで調査を続けられます。"
                         : "読み上げ音声を取得できませんでした。テキストで調査を続けられます。");
             }
             catch (SessionConnectionException)
@@ -365,6 +460,7 @@ namespace VoiceMystery
 
         private void StopSpeech(bool showStatus = false)
         {
+            pendingAutoRead = null;
             if (speechCancellation != null && speechCancellation.TrySetResult(true))
             {
                 if (stopReplyPlayback != null)
@@ -914,6 +1010,8 @@ namespace VoiceMystery
                     ShowConfirmedReply(response);
                     if (clearDraft)
                         draft.Clear();
+                    if (audioSettings.AutoRead && response.IsNewTurn)
+                        pendingAutoRead = response.State;
                     return true;
                 }
                 catch (Exception)
@@ -1140,6 +1238,7 @@ namespace VoiceMystery
             if (closing || recoveringInvestigation || historyView != null || questionDraft == null || voiceInput == useVoice)
                 return;
 
+            StopSpeech(true);
             voiceInput = useVoice;
             if (!voiceInput)
             {
@@ -1222,7 +1321,7 @@ namespace VoiceMystery
             }
             catch (InvalidOperationException)
             {
-                SetRecordingStatus("マイクを使用できませんでした。");
+                SetRecordingStatus("マイクを使用できませんでした。テキストで調査を続けられます。");
             }
             RefreshRecordingControls();
             return recording.IsRecording;
@@ -1340,9 +1439,10 @@ namespace VoiceMystery
                     if (submittingQuestion)
                         throw;
                     if (!closing)
-                        SetRecordingStatus(error.Code == "stt_timeout"
-                            ? "文字起こしがタイムアウトしました。"
-                            : "文字起こしを取得できませんでした。");
+                        SetStatus(error.Code == "stt_timeout"
+                            ? "文字起こしがタイムアウトしました。テキストで調査を続けられます。"
+                            : error.Code == "stt_unavailable" ? "文字起こしは利用できません。テキストで調査を続けられます。"
+                            : "文字起こしを取得できませんでした。テキストで調査を続けられます。");
                 }
                 finally
                 {
@@ -1367,6 +1467,7 @@ namespace VoiceMystery
             StopHandsFree();
             RemoveHistory();
             displayedInvestigation = null;
+            pendingAutoRead = null;
             portraitView = null;
             questionDraft = null;
             sendQuestion = null;
@@ -1483,7 +1584,13 @@ namespace VoiceMystery
                 UpdateDraftControls();
                 if (historyView != null)
                     historyView.SetBusy(closing);
-                TryListenHandsFree();
+                PublicSession next = pendingAutoRead;
+                pendingAutoRead = null;
+                if (audioSettings.AutoRead && next != null && ReferenceEquals(next, session)
+                    && ReferenceEquals(next, displayedInvestigation) && historyView == null && !closing)
+                    StartSpeech(next.TurnCount, automatic: true);
+                else
+                    TryListenHandsFree();
             }
         }
 

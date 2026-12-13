@@ -9,14 +9,14 @@ namespace VoiceMystery
 {
     internal static class ReplyPlayback
     {
-        internal static async Task PlayAsync(byte[] wav, Task stop, Func<bool> isCurrent,
+        internal static async Task PlayAsync(byte[] wav, int volume, Task stop, Func<bool> isCurrent,
             Action playbackStarted, Action playbackEnded, Action<Action> registerStop)
         {
             if (!isCurrent())
                 return;
             string path = Path.Combine(Path.GetTempPath(), "VoiceMystery-playback-" + Guid.NewGuid().ToString("N") + ".wav");
             bool ownsFile = false;
-            var player = new MediaPlayer();
+            var player = new MediaPlayer { Volume = volume / 100.0 };
             bool playerClosed = false;
             bool isPlaying = false;
             Action endPlayback = () =>

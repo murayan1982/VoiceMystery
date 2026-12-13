@@ -159,6 +159,32 @@ namespace VoiceMystery
         }
     }
 
+    internal sealed class VoiceProviderStatus
+    {
+        internal readonly string Provider;
+        internal readonly string Settings;
+        internal readonly string Availability;
+
+        internal VoiceProviderStatus(string provider, string settings, string availability)
+        {
+            Provider = provider;
+            Settings = settings;
+            Availability = availability;
+        }
+    }
+
+    internal sealed class VoiceStatus
+    {
+        internal readonly VoiceProviderStatus Stt;
+        internal readonly VoiceProviderStatus Tts;
+
+        internal VoiceStatus(VoiceProviderStatus stt, VoiceProviderStatus tts)
+        {
+            Stt = stt;
+            Tts = tts;
+        }
+    }
+
     internal sealed class SessionResponse
     {
         internal readonly PublicSession State;
@@ -169,10 +195,12 @@ namespace VoiceMystery
         internal readonly int? Score;
         internal readonly EndingDetails Ending;
         internal readonly byte[] Audio;
+        internal readonly VoiceStatus Voice;
+        internal readonly bool IsNewTurn;
 
         internal SessionResponse(PublicSession state, string replyText, HistoryPage history = null,
             string proposalId = null, string[] interpretation = null, int? score = null, EndingDetails ending = null,
-            byte[] audio = null)
+            byte[] audio = null, VoiceStatus voice = null, bool isNewTurn = false)
         {
             State = state;
             ReplyText = replyText;
@@ -182,6 +210,8 @@ namespace VoiceMystery
             Score = score;
             Ending = ending;
             Audio = audio;
+            Voice = voice;
+            IsNewTurn = isNewTurn;
         }
     }
 
@@ -242,6 +272,11 @@ namespace VoiceMystery
             SessionResponse result = await GenerateAsync("synthesize", current,
                 new Dictionary<string, object> { { "turn", turn } }, cancellation, () => { });
             return result == null ? null : result.Audio;
+        }
+
+        internal async Task<VoiceStatus> GetVoiceStatusAsync()
+        {
+            return (await SendRequestAsync("voice_status", null, null)).Voice;
         }
 
         internal async Task<HistoryPage> GetHistoryAsync(PublicSession current, int? beforeTurn)
@@ -341,7 +376,7 @@ namespace VoiceMystery
                     await stopping;
                     stopping = null;
                 }
-                if (transport == null && command == "new_game")
+                if (transport == null && (command == "new_game" || command == "voice_status"))
                     StartProcess();
                 Require(transport != null);
                 SessionResponse response = command == "commit_turn" || command == "commit_deduction"
@@ -375,7 +410,13 @@ namespace VoiceMystery
             Dictionary<string, object> proposal, string question)
         {
             string requestId = Guid.NewGuid().ToString();
-            try { return await ExchangeAsync(channel, command, current, RequestTimeout, proposal, requestId); }
+            try
+            {
+                SessionResponse committed = await ExchangeAsync(channel, command, current, RequestTimeout, proposal, requestId);
+                return command == "commit_turn"
+                    ? new SessionResponse(committed.State, committed.ReplyText, isNewTurn: true)
+                    : committed;
+            }
             catch (TimeoutException) { }
 
             try { return await ExchangeAsync(channel, command, current, RequestTimeout, proposal, requestId); }
@@ -693,6 +734,13 @@ namespace VoiceMystery
                 return new SessionResponse(null, null, proposalId: proposalId);
             }
             Require(status == "ok");
+            if (command == "voice_status")
+            {
+                Require(IsType(outer["session_id"], "null") && IsType(outer["state_version"], "null"));
+                var voice = Object(payload, "stt", "tts");
+                return new SessionResponse(null, null, voice: new VoiceStatus(
+                    ReadVoiceProvider(voice["stt"], "openai"), ReadVoiceProvider(voice["tts"], "elevenlabs")));
+            }
             if (command == "shutdown")
             {
                 Require(IsType(outer["session_id"], "null") && IsType(outer["state_version"], "null"));
@@ -882,6 +930,20 @@ namespace VoiceMystery
                 Text(state["location"]), backgroundAssetId, expressionId, publicCharacter, clues.AsReadOnly());
             return new SessionResponse(snapshot, replyText, proposalId: deductionProposal,
                 interpretation: interpretation, score: score, ending: ending);
+        }
+
+        private static VoiceProviderStatus ReadVoiceProvider(XElement payload, string providerName)
+        {
+            var entry = Object(payload, "provider", "settings", "availability");
+            string provider = Text(entry["provider"]);
+            string settings = Text(entry["settings"]);
+            string availability = Text(entry["availability"]);
+            Require(provider == providerName || provider == "unknown");
+            Require(settings == "configured" || settings == "not_configured" || settings == "configuration_error");
+            Require(availability == "test_available" || availability == "not_configured"
+                || availability == "execution_disabled" || availability == "not_connected"
+                || availability == "unsupported_provider" || availability == "configuration_error");
+            return new VoiceProviderStatus(provider, settings, availability);
         }
 
         private static EndingDetails ReadEnding(XElement payload, int score)

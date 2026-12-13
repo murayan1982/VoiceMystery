@@ -11,6 +11,8 @@ from unittest.mock import patch
 
 from bridge.config import ConfigurationError, load_config
 from bridge import config as config_module
+from bridge.session_ipc import _voice_status
+from types import SimpleNamespace
 
 
 class ConfigurationTests(unittest.TestCase):
@@ -32,6 +34,39 @@ class ConfigurationTests(unittest.TestCase):
         self.fw = root / "fw"
         self.app.mkdir()
         self.fw.mkdir()
+
+    def test_public_voice_status_uses_gates_without_exposing_values(self):
+        env = {
+            "OPENAI_API_KEY": "private-stt-key",
+            "ELEVENLABS_API_KEY": "private-tts-key",
+            "VOICE_MASTER": '[{"id": "private-voice-id"}]',
+        }
+        controller = SimpleNamespace(voice=None, resolve_test_audio=None)
+        for gates, expected in (
+            ({}, ("execution_disabled", "execution_disabled")),
+            ({"VOICEMYSTERY_ALLOW_REAL_API": "1"}, ("not_connected", "execution_disabled")),
+            ({"VOICEMYSTERY_ALLOW_REAL_API": "1", "FRAMEWORK_VOICE_OUTPUT_REAL_TTS": "1",
+              "FRAMEWORK_VOICE_OUTPUT_ALLOW_PROVIDER_EXECUTION": "1"}, ("not_connected", "not_connected")),
+        ):
+            with self.subTest(gates=gates), patch("bridge.session_ipc.load_config", return_value=self.load(env | gates)):
+                result = _voice_status(controller)
+                self.assertEqual((result["stt"]["availability"], result["tts"]["availability"]), expected)
+                self.assertEqual((result["stt"]["settings"], result["tts"]["settings"]), ("configured", "configured"))
+                self.assertNotIn("private-", json.dumps(result))
+
+    def test_missing_or_invalid_voice_settings_never_claim_connection(self):
+        controller = SimpleNamespace(voice=None, resolve_test_audio=None)
+        for settings, expected in (
+            ({}, "not_configured"),
+            ({"ELEVENLABS_API_KEY": "synthetic", "VOICE_MASTER": "[]"}, "not_configured"),
+            ({"ELEVENLABS_API_KEY": "synthetic", "VOICE_MASTER": "invalid"}, "not_configured"),
+            ({"FRAMEWORK_VOICE_OUTPUT_PROVIDER": "do-not-expose"}, "unsupported_provider"),
+        ):
+            with self.subTest(settings=settings), patch("bridge.session_ipc.load_config", return_value=self.load(settings)):
+                result = _voice_status(controller)
+                self.assertEqual(result["stt"]["availability"], "not_configured")
+                self.assertEqual(result["tts"]["availability"], expected)
+                self.assertNotIn("do-not-expose", json.dumps(result))
 
     def write_env(self, root, text):
         (root / ".env").write_text(text, encoding="utf-8")
