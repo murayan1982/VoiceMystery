@@ -1273,7 +1273,9 @@ class CompetitionSessionIPCTests(_SessionIPCProcess):
         state = self._send(self._at("get_state", state))["payload"]
         history = self._send(self._at("get_history", state, {"before_turn": None}))["payload"]["entries"]
         self.assertEqual(len(history), 1)
+        self.assertEqual((history[0]["turn"], history[0]["question"]), (1, "ask_key"))
         recovery = self._send(self._at("get_state", state, {"recover": True}))["payload"]
+        self.assertEqual(recovery["state"], state)
         self.assertEqual(recovery["reply_text"], history[0]["reply"])
         self.assertEqual([clue["id"] for clue in recovery["state"]["clues"]], ["CL-001", "CL-002"])
         _, request = self._deduction_ready(state)

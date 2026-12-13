@@ -46,6 +46,8 @@ namespace VoiceMystery
         private readonly Button cancelGeneration;
         private TaskCompletionSource<bool> generationCancellation;
         private PublicSession session;
+        private PublicSession displayedInvestigation;
+        private bool recoveringInvestigation;
         private readonly string[] deductionDraft = new string[DeductionLabels.Length];
         private string suspendedQuestion;
         private string latestInvestigationReply;
@@ -234,6 +236,8 @@ namespace VoiceMystery
             AddAction("会話履歴", "OpenHistory", OpenHistory, false);
             AddAction("最終推理へ", "StartDeduction", StartDeduction, true);
             AddReturnAction();
+            displayedInvestigation = session;
+            UpdateDraftControls();
         }
 
         private void SpeakReply()
@@ -246,7 +250,7 @@ namespace VoiceMystery
         {
             PublicSession owner = session;
             if (closing || activeOperation != null || (recording.IsRecording && !recording.IsHandsFree) || owner == null
-                || owner.Phase != "INVESTIGATING" || turn < 1 || turn > owner.TurnCount)
+                || !ReferenceEquals(owner, displayedInvestigation) || turn < 1 || turn > owner.TurnCount)
                 return;
 
             HistoryView view = historyView;
@@ -282,7 +286,8 @@ namespace VoiceMystery
 
         private bool OwnsSpeechView(PublicSession owner, HistoryView view, TaskCompletionSource<bool> cancellation)
         {
-            return ShowsInvestigation(owner) && ReferenceEquals(speechCancellation, cancellation)
+            return ShowsInvestigation(owner) && ReferenceEquals(owner, displayedInvestigation)
+                && ReferenceEquals(speechCancellation, cancellation)
                 && ReferenceEquals(historyView, view) && (!recording.IsRecording || interruptCapture);
         }
 
@@ -829,9 +834,8 @@ namespace VoiceMystery
                 BeginOperation("返信を待っています…", async () =>
                 {
                     PublicSession owner = session;
-                    if (await WithGenerationCancellation((cancellation, ended) =>
-                        InvestigateWithPortraitAsync(owner, question, cancellation, ended)))
-                        input.Clear();
+                    await WithGenerationCancellation((cancellation, ended) =>
+                        InvestigateWithPortraitAsync(owner, question, cancellation, ended, clearDraft: true));
                 });
             };
             sendQuestion = send;
@@ -881,39 +885,96 @@ namespace VoiceMystery
             return panel;
         }
 
-        private async Task<bool> InvestigateWithPortraitAsync(PublicSession owner, string question, Task cancellation, Action ended)
+        private async Task<bool> InvestigateWithPortraitAsync(PublicSession owner, string question, Task cancellation,
+            Action ended, bool clearDraft = false)
         {
             ContentControl view = portraitView;
+            TextBox draft = questionDraft;
             UpdatePortrait("thinking");
             try
             {
                 SessionResponse response = await client.InvestigateAsync(owner, question, cancellation, ended);
-                return ReferenceEquals(view, portraitView) && ReferenceEquals(owner, session) && ShowConfirmedReply(response);
+                if (closing || !ReferenceEquals(view, portraitView) || !ReferenceEquals(owner, session)
+                    || !ReferenceEquals(draft, questionDraft))
+                    return false;
+                if (response == null || response.ReplyText == null)
+                {
+                    SetStatus("質問は確定されませんでした。下書きを保持しています。");
+                    return false;
+                }
+                if (!response.State.IsNextInvestigationTurn(owner))
+                {
+                    await client.AbortAsync();
+                    throw new SessionConnectionException();
+                }
+
+                string nextDraft = clearDraft ? "" : draft.Text;
+                try
+                {
+                    ShowConfirmedReply(response);
+                    if (clearDraft)
+                        draft.Clear();
+                    return true;
+                }
+                catch (Exception)
+                {
+                    // The engine already confirmed the turn. Rebuild from the authoritative state.
+                }
+                await RecoverInvestigationDisplayAsync(response, question, nextDraft);
+                return true;
             }
             finally
             {
-                if (ReferenceEquals(view, portraitView) && ReferenceEquals(owner, session))
+                if (!closing && ReferenceEquals(view, portraitView) && ReferenceEquals(owner, session))
                     UpdatePortrait();
             }
         }
 
-        private bool ShowConfirmedReply(SessionResponse response)
+        private void ShowConfirmedReply(SessionResponse response)
         {
-            if (closing)
-                return false;
-            if (response != null)
-                SetSession(response.State);
-            if (response == null || response.ReplyText == null)
-            {
-                SetStatus("質問は確定されませんでした。下書きを保持しています。");
-                return false;
-            }
+            displayedInvestigation = null;
+            SetSession(response.State);
             PopulateEvidence(evidenceView);
             latestInvestigationReply = response.ReplyText;
             latestReplyView.Text = latestInvestigationReply;
             latestReplyView.Visibility = Visibility.Visible;
             SetStatus("");
-            return true;
+            displayedInvestigation = session;
+        }
+
+        private async Task RecoverInvestigationDisplayAsync(SessionResponse confirmed, string question, string draft)
+        {
+            PublicSession viewSession = session;
+            ContentControl view = portraitView;
+            bool interruptionEnabled = voiceInterruption != null && voiceInterruption.IsChecked == true;
+            recoveringInvestigation = true;
+            try
+            {
+                StopHandsFree();
+                UpdateDraftControls();
+                SetStatus("確定済みの調査状態を再同期しています…");
+                SessionResponse recovered = await client.RecoverInvestigationAsync(confirmed, question);
+                if (closing || !ReferenceEquals(viewSession, session) || !ReferenceEquals(view, portraitView))
+                    return;
+
+                portraitView = null;
+                SetSession(recovered.State);
+                latestInvestigationReply = recovered.ReplyText;
+                suspendedQuestion = draft;
+                ShowInvestigation();
+                voiceInterruption.IsChecked = interruptionEnabled;
+                return;
+            }
+            catch (Exception)
+            {
+                // The connection cannot restore a trustworthy investigation display.
+            }
+            finally
+            {
+                recoveringInvestigation = false;
+            }
+            await client.AbortAsync();
+            throw new SessionConnectionException();
         }
 
         private Button CreatePushToTalkButton()
@@ -1076,7 +1137,7 @@ namespace VoiceMystery
 
         private void SwitchInputMode(bool useVoice)
         {
-            if (closing || historyView != null || questionDraft == null || voiceInput == useVoice)
+            if (closing || recoveringInvestigation || historyView != null || questionDraft == null || voiceInput == useVoice)
                 return;
 
             voiceInput = useVoice;
@@ -1098,7 +1159,7 @@ namespace VoiceMystery
             if (speakReply != null)
             {
                 speakReply.IsEnabled = idle && speechCancellation == null && session != null
-                    && session.Phase == "INVESTIGATING" && session.TurnCount > 0
+                    && ReferenceEquals(session, displayedInvestigation) && session.TurnCount > 0
                     && !String.IsNullOrWhiteSpace(latestInvestigationReply);
                 stopSpeech.IsEnabled = !closing && speechCancellation != null && !speechCancellation.Task.IsCompleted;
             }
@@ -1107,8 +1168,10 @@ namespace VoiceMystery
                 historyView.SetSpeechActive(canStopSpeech);
             if (recordingControls != null)
             {
-                textModeButton.IsEnabled = !closing && historyView == null && voiceInput;
-                voiceModeButton.IsEnabled = !closing && historyView == null && !voiceInput;
+                bool canSwitch = !closing && !recoveringInvestigation && historyView == null;
+                textModeButton.IsEnabled = canSwitch && voiceInput;
+                voiceModeButton.IsEnabled = canSwitch && !voiceInput;
+                voiceInterruption.IsEnabled = canSwitch;
                 recordingControls.Visibility = voiceInput ? Visibility.Visible : Visibility.Collapsed;
                 bool canRecord = voiceInput && idle && handsFreeSessionId == null
                     && sttCancellation == null && recording.CanStart;
@@ -1303,6 +1366,7 @@ namespace VoiceMystery
         {
             StopHandsFree();
             RemoveHistory();
+            displayedInvestigation = null;
             portraitView = null;
             questionDraft = null;
             sendQuestion = null;

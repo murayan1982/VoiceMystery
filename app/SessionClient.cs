@@ -70,6 +70,13 @@ namespace VoiceMystery
             Character = character;
             Clues = clues;
         }
+
+        internal bool IsNextInvestigationTurn(PublicSession previous)
+        {
+            return previous != null && Id == previous.Id
+                && previous.Phase == "INVESTIGATING" && Phase == "INVESTIGATING"
+                && Version == previous.Version + 1 && TurnCount == previous.TurnCount + 1;
+        }
     }
 
     internal sealed class HistoryEntry
@@ -219,7 +226,7 @@ namespace VoiceMystery
             if (proposal == null)
                 return null;
             return await SendRequestAsync("commit_turn", current,
-                new Dictionary<string, object> { { "proposal_id", proposal.ProposalId } });
+                new Dictionary<string, object> { { "proposal_id", proposal.ProposalId } }, text);
         }
 
         internal async Task<string> TranscribeAsync(PublicSession current, byte[] wav, Task cancellation)
@@ -325,7 +332,7 @@ namespace VoiceMystery
         }
 
         private async Task<SessionResponse> SendRequestAsync(string command, PublicSession current,
-            Dictionary<string, object> payload)
+            Dictionary<string, object> payload, string question = null)
         {
             try
             {
@@ -338,7 +345,7 @@ namespace VoiceMystery
                     StartProcess();
                 Require(transport != null);
                 SessionResponse response = command == "commit_turn" || command == "commit_deduction"
-                    ? await CommitAsync(transport, command, current, payload)
+                    ? await CommitAsync(transport, command, current, payload, question)
                     : await ExchangeAsync(transport, command, current, RequestTimeout, payload);
                 if (command == "new_game")
                 {
@@ -365,7 +372,7 @@ namespace VoiceMystery
         }
 
         private static async Task<SessionResponse> CommitAsync(Transport channel, string command, PublicSession current,
-            Dictionary<string, object> proposal)
+            Dictionary<string, object> proposal, string question)
         {
             string requestId = Guid.NewGuid().ToString();
             try { return await ExchangeAsync(channel, command, current, RequestTimeout, proposal, requestId); }
@@ -378,8 +385,7 @@ namespace VoiceMystery
             SessionResponse latest;
             try
             {
-                latest = await ExchangeAsync(channel, "get_state", current, RequestTimeout,
-                    new Dictionary<string, object> { { "recover", true } });
+                latest = await ReadRecoveryStateAsync(channel, current);
                 if (latest.State.Version == current.Version)
                 {
                     // A confirmed unchanged state permits discarding the still pending candidate.
@@ -399,21 +405,45 @@ namespace VoiceMystery
                 }
                 Require(latest.State.Version > current.Version);
                 Require(command == "commit_turn"
-                    ? latest.State.Phase == "INVESTIGATING" && latest.State.TurnCount > current.TurnCount
+                    ? latest.State.IsNextInvestigationTurn(current)
                     : latest.State.Phase == "RESULT" && latest.Ending != null);
                 if (command == "commit_turn")
-                {
-                    SessionResponse history = await ExchangeAsync(channel, "get_history", latest.State, RequestTimeout,
-                        new Dictionary<string, object> { { "before_turn", null } });
-                    Require(history.History.Entries.Count > 0
-                        && history.History.Entries[history.History.Entries.Count - 1].Reply == latest.ReplyText);
-                }
+                    await VerifyConfirmedReplyAsync(channel, latest, question);
                 return latest;
             }
             catch (SessionRejectedException)
             {
                 throw new SessionConnectionException();
             }
+        }
+
+        internal async Task<SessionResponse> RecoverInvestigationAsync(SessionResponse confirmed, string question)
+        {
+            Transport channel = transport;
+            SessionResponse recovered = await ReadRecoveryStateAsync(channel, confirmed.State);
+            Require(recovered.State.Phase == "INVESTIGATING"
+                && recovered.State.Version == confirmed.State.Version
+                && recovered.State.TurnCount == confirmed.State.TurnCount
+                && recovered.ReplyText == confirmed.ReplyText);
+            await VerifyConfirmedReplyAsync(channel, recovered, question);
+            return recovered;
+        }
+
+        private static Task<SessionResponse> ReadRecoveryStateAsync(Transport channel, PublicSession current)
+        {
+            return ExchangeAsync(channel, "get_state", current, RequestTimeout,
+                new Dictionary<string, object> { { "recover", true } });
+        }
+
+        private static async Task VerifyConfirmedReplyAsync(Transport channel, SessionResponse confirmed, string question)
+        {
+            SessionResponse history = await ExchangeAsync(channel, "get_history", confirmed.State, RequestTimeout,
+                new Dictionary<string, object> { { "before_turn", null } });
+            IList<HistoryEntry> entries = history.History.Entries;
+            Require(entries.Count > 0);
+            HistoryEntry latest = entries[entries.Count - 1];
+            Require(latest.Turn == confirmed.State.TurnCount && latest.Question == question
+                && latest.Reply == confirmed.ReplyText);
         }
 
         internal async Task ShutdownAsync(int milliseconds)
