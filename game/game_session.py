@@ -337,6 +337,13 @@ class GameSessionManager:
         """Project the neutral intent vocabulary for this session's analyzer."""
         return _intent_vocabulary(self._require_session(session_id))
 
+    def confirmed_reply(self, session_id: str, expected_state_version: int, turn: int) -> str:
+        """Return the exact reply from a committed investigation turn."""
+        session = self._require_transition(session_id, expected_state_version, ("INVESTIGATING",))
+        if not 1 <= turn <= len(session.conversation_history):
+            raise GameSessionError("state_conflict")
+        return session.conversation_history[turn - 1][1]
+
     def get_history(
         self, session_id: str, expected_state_version: int, before_turn: int | None = None,
     ) -> dict[str, JsonValue | None]:

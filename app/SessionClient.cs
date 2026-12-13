@@ -204,6 +204,7 @@ namespace VoiceMystery
         private Transport transport;
         private Task stopping;
         private string lastSessionId;
+        internal event Action ConnectionLost;
 
         internal async Task<PublicSession> SendAsync(string command, PublicSession current)
         {
@@ -229,10 +230,10 @@ namespace VoiceMystery
             return result == null ? null : result.ReplyText;
         }
 
-        internal async Task<byte[]> SynthesizeLatestAsync(PublicSession current, Task cancellation)
+        internal async Task<byte[]> SynthesizeAsync(PublicSession current, int turn, Task cancellation)
         {
             SessionResponse result = await GenerateAsync("synthesize", current,
-                new Dictionary<string, object> { { "turn", current.TurnCount } }, cancellation, () => { });
+                new Dictionary<string, object> { { "turn", turn } }, cancellation, () => { });
             return result == null ? null : result.Audio;
         }
 
@@ -486,6 +487,18 @@ namespace VoiceMystery
             transport = new Transport(child);
             child.ErrorDataReceived += (sender, args) => { };
             child.BeginErrorReadLine();
+            ObserveFault(WatchConnectionAsync(transport));
+        }
+
+        private async Task WatchConnectionAsync(Transport channel)
+        {
+            await channel.Disconnected;
+            if (!ReferenceEquals(transport, channel))
+                return; // Intentional shutdown or a superseded worker.
+            ObserveFault(AbortAsync());
+            var handler = ConnectionLost;
+            if (handler != null)
+                handler();
         }
 
         private static async Task<SessionResponse> ExchangeAsync(Transport channel, string command,
@@ -504,7 +517,8 @@ namespace VoiceMystery
             XElement root = await channel.ExchangeAsync(requestId, bytes, milliseconds);
             int? beforeTurn = command == "get_history" ? (int?)payload["before_turn"] : null;
             return ReadResponse(root, requestId, command, current, beforeTurn,
-                command == "get_state" && payload != null);
+                command == "get_state" && payload != null,
+                command == "synthesize" ? (int?)payload["turn"] : null);
         }
 
         private sealed class Transport
@@ -515,6 +529,9 @@ namespace VoiceMystery
             private readonly Dictionary<string, TaskCompletionSource<XElement>> pending =
                 new Dictionary<string, TaskCompletionSource<XElement>>(StringComparer.Ordinal);
             private bool failed;
+            private readonly TaskCompletionSource<bool> disconnected = new TaskCompletionSource<bool>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            internal Task Disconnected { get { return disconnected.Task; } }
 
             internal Transport(Process child)
             {
@@ -610,11 +627,12 @@ namespace VoiceMystery
                     foreach (var response in pending.Values)
                         response.TrySetException(new SessionConnectionException());
                 }
+                disconnected.TrySetResult(true);
             }
         }
 
         private static SessionResponse ReadResponse(XElement root, string requestId, string command,
-            PublicSession current, int? beforeTurn, bool recovery)
+            PublicSession current, int? beforeTurn, bool recovery, int? speechTurn)
         {
             Dictionary<string, XElement> outer = Object(root, "protocol_version", "request_id", "session_id",
                 "status", "state_version", "payload");
@@ -663,7 +681,8 @@ namespace VoiceMystery
                 Require(current != null && current.Phase == "INVESTIGATING"
                     && Text(outer["session_id"]) == current.Id && Number(outer["state_version"]) == current.Version);
                 var audioPayload = Object(payload, "turn", "wav_base64");
-                Require(Number(audioPayload["turn"]) == current.TurnCount && current.TurnCount > 0);
+                Require(speechTurn.HasValue && speechTurn.Value > 0 && speechTurn.Value <= current.TurnCount
+                    && Number(audioPayload["turn"]) == speechTurn.Value);
                 const int maxWavBytes = 30 * 16000 * 2 + 4096;
                 string encoded = Text(audioPayload["wav_base64"]);
                 Require(encoded.Length <= 4 * ((maxWavBytes + 2) / 3));

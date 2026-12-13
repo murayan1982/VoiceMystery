@@ -56,6 +56,9 @@ namespace VoiceMystery
         private TextBox questionDraft;
         private Button sendQuestion;
         private Button startRecording, stopRecording, cancelRecording, pushToTalk;
+        private Button textModeButton, voiceModeButton;
+        private WrapPanel recordingControls;
+        private bool voiceInput;
         private TextBlock latestReplyView;
         private StackPanel evidenceView;
         private ContentControl portraitView;
@@ -142,6 +145,11 @@ namespace VoiceMystery
                     FinishRecording();
             };
             Deactivated += (sender, args) => CancelPttHold();
+            client.ConnectionLost += () =>
+            {
+                if (activeOperation == null && session != null && ShowsInvestigation(session))
+                    ShowConnectionRestart();
+            };
             Closing += OnClosing;
             UpdateDiagnostics();
             ShowTitle();
@@ -151,6 +159,7 @@ namespace VoiceMystery
         {
             Array.Clear(deductionDraft, 0, deductionDraft.Length);
             suspendedQuestion = null;
+            voiceInput = false;
             latestInvestigationReply = null;
             ResetPage("Voice Mystery", "TitleHeading");
             AddAction("ニューゲーム", "NewGame", () => BeginOperation("事件を準備しています…", async () =>
@@ -210,44 +219,67 @@ namespace VoiceMystery
             AddReturnAction();
         }
 
-        private async void SpeakReply()
+        private void SpeakReply()
         {
-            if (!speakReply.IsEnabled)
-                return;
+            if (speakReply.IsEnabled)
+                SpeakTurn(session.TurnCount);
+        }
+
+        private async void SpeakTurn(int turn)
+        {
             PublicSession owner = session;
+            if (closing || activeOperation != null || recording.IsRecording || owner == null
+                || owner.Phase != "INVESTIGATING" || turn < 1 || turn > owner.TurnCount)
+                return;
+
+            HistoryView view = historyView;
+            Task previous = speechTask;
+            StopSpeech();
             var cancellation = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             speechCancellation = cancellation;
             SetStatus("読み上げ音声を生成しています…");
             UpdateDraftControls();
-            speechTask = PlayReplyAsync(owner, cancellation);
+            speechTask = PlayReplyAsync(previous, owner, view, turn, cancellation);
             try { await speechTask; }
             finally
             {
-                speechTask = null;
-                speechCancellation = null;
-                UpdateDraftControls();
+                if (ReferenceEquals(speechCancellation, cancellation))
+                {
+                    speechTask = null;
+                    speechCancellation = null;
+                    UpdateDraftControls();
+                }
             }
         }
 
-        private bool IsCurrentSpeech(PublicSession owner, TaskCompletionSource<bool> cancellation)
+        private bool IsCurrentSpeech(PublicSession owner, HistoryView view, TaskCompletionSource<bool> cancellation)
         {
-            return !cancellation.Task.IsCompleted && OwnsSpeechView(owner, cancellation);
+            return !cancellation.Task.IsCompleted && OwnsSpeechView(owner, view, cancellation);
         }
 
-        private bool OwnsSpeechView(PublicSession owner, TaskCompletionSource<bool> cancellation)
+        private bool OwnsSpeechView(PublicSession owner, HistoryView view, TaskCompletionSource<bool> cancellation)
         {
-            return !closing && ReferenceEquals(speechCancellation, cancellation)
-                && session != null && session.Id == owner.Id && session.Version == owner.Version
-                && session.TurnCount == owner.TurnCount && session.Phase == "INVESTIGATING"
-                && questionDraft != null && historyView == null && !recording.IsRecording;
+            return ShowsInvestigation(owner) && ReferenceEquals(speechCancellation, cancellation)
+                && ReferenceEquals(historyView, view) && !recording.IsRecording;
         }
 
-        private async Task PlayReplyAsync(PublicSession owner, TaskCompletionSource<bool> cancellation)
+        private bool ShowsInvestigation(PublicSession owner)
+        {
+            return !closing && session != null && session.Id == owner.Id && session.Version == owner.Version
+                && session.Phase == "INVESTIGATING" && questionDraft != null;
+        }
+
+        private async Task PlayReplyAsync(Task previous, PublicSession owner, HistoryView view, int turn,
+            TaskCompletionSource<bool> cancellation)
         {
             try
             {
-                byte[] wav = await client.SynthesizeLatestAsync(owner, cancellation.Task);
-                if (!IsCurrentSpeech(owner, cancellation))
+                if (previous != null)
+                    await previous;
+                if (!IsCurrentSpeech(owner, view, cancellation))
+                    return;
+                byte[] wav = await client.SynthesizeAsync(owner, turn, cancellation.Task);
+                if (!IsCurrentSpeech(owner, view, cancellation))
                     return;
                 if (wav == null)
                 {
@@ -255,14 +287,14 @@ namespace VoiceMystery
                     return;
                 }
                 await ReplyPlayback.PlayAsync(wav, cancellation.Task,
-                    () => IsCurrentSpeech(owner, cancellation), () => SetStatus("読み上げ中です…"),
+                    () => IsCurrentSpeech(owner, view, cancellation), () => SetStatus("読み上げ中です…"),
                     stop => stopReplyPlayback = stop);
-                if (IsCurrentSpeech(owner, cancellation))
+                if (IsCurrentSpeech(owner, view, cancellation))
                     SetStatus("");
             }
             catch (SessionRejectedException error)
             {
-                if (IsCurrentSpeech(owner, cancellation))
+                if (IsCurrentSpeech(owner, view, cancellation))
                     SetStatus(error.Code == "tts_timeout"
                         ? "読み上げ音声の生成がタイムアウトしました。もう一度試せます。"
                         : "読み上げ音声を取得できませんでした。テキストで調査を続けられます。");
@@ -270,12 +302,12 @@ namespace VoiceMystery
             catch (SessionConnectionException)
             {
                 // A pending navigation or question owns its own connection recovery.
-                if (activeOperation == null && OwnsSpeechView(owner, cancellation))
+                if (activeOperation == null && ShowsInvestigation(owner))
                     ShowConnectionRestart();
             }
             catch (Exception)
             {
-                if (IsCurrentSpeech(owner, cancellation))
+                if (IsCurrentSpeech(owner, view, cancellation))
                     SetStatus("読み上げができませんでした。テキストで調査を続けられます。");
             }
         }
@@ -510,7 +542,7 @@ namespace VoiceMystery
                 HistoryPage page = await client.GetHistoryAsync(session, null);
                 if (closing)
                     return;
-                historyView = new HistoryView(page, LoadEarlierHistory, CloseHistory);
+                historyView = new HistoryView(page, LoadEarlierHistory, CloseHistory, SpeakTurn, () => StopSpeech(true));
                 historyView.SetBusy(true);
                 scroll.Visibility = Visibility.Hidden;
                 pageHost.Children.Add(historyView);
@@ -549,6 +581,7 @@ namespace VoiceMystery
         {
             if (historyView == null)
                 return;
+            StopSpeech();
             pageHost.Children.Remove(historyView);
             historyView = null;
             scroll.Visibility = Visibility.Visible;
@@ -757,18 +790,24 @@ namespace VoiceMystery
             };
             sendQuestion = send;
             controls.Children.Add(send);
+            textModeButton = CreateAction("テキスト入力", "TextInputMode", () => SwitchInputMode(false), false);
+            voiceModeButton = CreateAction("音声入力", "VoiceInputMode", () => SwitchInputMode(true), false);
+            controls.Children.Add(textModeButton);
+            controls.Children.Add(voiceModeButton);
+            recordingControls = new WrapPanel();
             startRecording = CreateAction("録音開始", "StartRecording", StartRecording, false);
             stopRecording = CreateAction("停止して文字起こし", "StopRecording", FinishRecording, false);
             cancelRecording = CreateAction("取消", "CancelRecording", CancelRecording, false);
-            controls.Children.Add(startRecording);
-            controls.Children.Add(stopRecording);
+            recordingControls.Children.Add(startRecording);
+            recordingControls.Children.Add(stopRecording);
             pushToTalk = CreatePushToTalkButton();
-            controls.Children.Add(pushToTalk);
-            controls.Children.Add(cancelRecording);
+            recordingControls.Children.Add(pushToTalk);
+            recordingControls.Children.Add(cancelRecording);
             draftNotice = Label("質問は1,000文字以内で入力してください。", 16, StatusBrush);
             draftNotice.VerticalAlignment = VerticalAlignment.Center;
             controls.Children.Add(draftNotice);
             panel.Children.Add(controls);
+            panel.Children.Add(recordingControls);
             recordingNotice = Label("", 16, StatusBrush);
             AutomationProperties.SetAutomationId(recordingNotice, "RecordingCleanupStatus");
             panel.Children.Add(recordingNotice);
@@ -883,6 +922,20 @@ namespace VoiceMystery
             return held != PttInput.None;
         }
 
+        private void SwitchInputMode(bool useVoice)
+        {
+            if (closing || historyView != null || questionDraft == null || voiceInput == useVoice)
+                return;
+
+            voiceInput = useVoice;
+            if (!voiceInput)
+            {
+                CancelRecording();
+                questionDraft.Focus();
+            }
+            UpdateDraftControls();
+        }
+
         private void UpdateDraftControls()
         {
             if (questionDraft == null || sendQuestion == null)
@@ -895,11 +948,17 @@ namespace VoiceMystery
                     && !String.IsNullOrWhiteSpace(latestInvestigationReply);
                 stopSpeech.IsEnabled = !closing && speechCancellation != null && !speechCancellation.Task.IsCompleted;
             }
-            if (startRecording != null)
+            bool canStopSpeech = !closing && speechCancellation != null && !speechCancellation.Task.IsCompleted;
+            if (historyView != null)
+                historyView.SetSpeechActive(canStopSpeech);
+            if (recordingControls != null)
             {
-                startRecording.IsEnabled = idle && sttCancellation == null && recording.CanStart;
+                textModeButton.IsEnabled = !closing && historyView == null && voiceInput;
+                voiceModeButton.IsEnabled = !closing && historyView == null && !voiceInput;
+                recordingControls.Visibility = voiceInput ? Visibility.Visible : Visibility.Collapsed;
+                startRecording.IsEnabled = voiceInput && idle && sttCancellation == null && recording.CanStart;
                 stopRecording.IsEnabled = !closing && recording.IsRecording && pttInput == PttInput.None;
-                pushToTalk.IsEnabled = !closing && ((idle && sttCancellation == null && recording.CanStart)
+                pushToTalk.IsEnabled = voiceInput && !closing && ((idle && sttCancellation == null && recording.CanStart)
                     || (recording.IsRecording && pttInput != PttInput.None));
                 cancelRecording.IsEnabled = !closing && (recording.IsRecording
                     || (sttCancellation != null && !sttCancellation.Task.IsCompleted));
@@ -1014,7 +1073,7 @@ namespace VoiceMystery
                         ? null : await client.TranscribeAsync(owner, wav, cancellation.Task);
                     if (closing || !ReferenceEquals(session, owner) || !ReferenceEquals(questionDraft, draft))
                         return;
-                    if (cancellation.Task.IsCompleted || String.IsNullOrWhiteSpace(text))
+                    if (!voiceInput || cancellation.Task.IsCompleted || String.IsNullOrWhiteSpace(text))
                     {
                         SetRecordingStatus("文字起こしを取り消しました。");
                         return;
@@ -1074,6 +1133,7 @@ namespace VoiceMystery
             portraitView = null;
             questionDraft = null;
             sendQuestion = null;
+            recordingControls = null;
             draftNotice = null;
             content.Children.Clear();
             actions.Children.Clear();
@@ -1219,6 +1279,8 @@ namespace VoiceMystery
         {
             if (closing)
                 return;
+            StopSpeech();
+            CancelRecording();
             SetSession(null);
             ShowTitle();
             SetStatus("ゲームとの接続が切れました。ニューゲームからもう一度お試しください。");
@@ -1276,10 +1338,15 @@ namespace VoiceMystery
             private readonly ScrollViewer historyScroll;
             private readonly Button earlier;
             private readonly Button close;
+            private readonly Button stop;
+            private readonly Action<int> speakTurn;
+            private readonly List<Button> playButtons = new List<Button>();
             internal int? BeforeTurn { get; private set; }
 
-            internal HistoryView(HistoryPage page, Action loadEarlier, Action closeHistory)
+            internal HistoryView(HistoryPage page, Action loadEarlier, Action closeHistory,
+                Action<int> speakTurn, Action stopSpeech)
             {
+                this.speakTurn = speakTurn;
                 Margin = new Thickness(28, 22, 28, 16);
                 var header = new StackPanel { MaxWidth = 840 };
                 var heading = Label("会話履歴", 34, AccentBrush);
@@ -1289,7 +1356,10 @@ namespace VoiceMystery
                 var buttons = new WrapPanel { Margin = new Thickness(0, 12, 0, 0) };
                 earlier = CreateAction("以前の会話を表示", "EarlierHistory", loadEarlier, false);
                 close = CreateAction("閉じる", "CloseHistory", closeHistory, true);
+                stop = CreateAction("読み上げを停止", "StopHistorySpeech", stopSpeech, false);
+                stop.IsEnabled = false;
                 buttons.Children.Add(earlier);
+                buttons.Children.Add(stop);
                 buttons.Children.Add(close);
                 header.Children.Add(buttons);
                 SetDock(header, Dock.Top);
@@ -1320,8 +1390,15 @@ namespace VoiceMystery
             {
                 earlier.IsEnabled = !busy;
                 close.IsEnabled = !busy;
+                foreach (Button play in playButtons)
+                    play.IsEnabled = !busy;
                 if (!busy && !IsKeyboardFocusWithin)
                     close.Focus();
+            }
+
+            internal void SetSpeechActive(bool active)
+            {
+                stop.IsEnabled = active;
             }
 
             internal void AddEarlier(HistoryPage page)
@@ -1342,6 +1419,11 @@ namespace VoiceMystery
                     pair.Children.Add(turn);
                     pair.Children.Add(HistoryText("質問", entry.Question, "HistoryQuestion"));
                     pair.Children.Add(HistoryText("返信", entry.Reply, "HistoryReply"));
+                    var play = CreateAction("読み上げ", "SpeakHistoryTurn" + entry.Turn, () => speakTurn(entry.Turn), false);
+                    AutomationProperties.SetName(play, entry.Turn + " ターンの返信を読み上げ");
+                    play.HorizontalAlignment = HorizontalAlignment.Left;
+                    playButtons.Add(play);
+                    pair.Children.Add(play);
                     entries.Children.Insert(index, new Border
                     {
                         Background = PanelBrush, CornerRadius = new CornerRadius(5),

@@ -226,12 +226,10 @@ class _Controller:
         turn = None
         if command == "synthesize":
             turn = payload["turn"]
-            history = self.manager.get_history(session_id, version)["entries"]
-            if not history or history[-1]["turn"] != turn:
-                raise GameSessionError("state_conflict")
+            reply = self.manager.confirmed_reply(session_id, version, turn)
             if self.voice is None:
                 return _error(request_id, "tts_unavailable")[0]
-            audio = self.voice.synthesize(history[-1]["reply"])
+            audio = self.voice.synthesize(reply)
             generation = _Generation(request_id, session_id, version, command, audio=audio, turn=turn)
             self.active = generation
             self.generation_ids.add(request_id)
@@ -358,7 +356,7 @@ class _Controller:
             if code is not None:
                 return _error(request_id, code)[0]
             if stage == "synthesize":
-                if state["phase"] != "INVESTIGATING" or state["turn_count"] != generation.turn:
+                if state["phase"] != "INVESTIGATING" or not 1 <= generation.turn <= state["turn_count"]:
                     return _error(request_id, "state_conflict")[0]
                 return _response(request_id, "ok", value, session_id, version)
             if stage == "transcribe":
