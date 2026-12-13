@@ -30,7 +30,7 @@ using System.Text;
 
 namespace VoiceMystery
 {
-    internal sealed class WaveRecording
+    internal sealed class WaveRecording : IWaveCapture
     {
         internal const int LimitSeconds = 30;
         internal const int SampleRate = 16000;
@@ -48,7 +48,7 @@ namespace VoiceMystery
             this.input = input;
         }
 
-        internal void Start()
+        public void Start()
         {
             IntPtr opened;
             Check(input.Open(out opened));
@@ -110,7 +110,7 @@ namespace VoiceMystery
             }
         }
 
-        internal bool TryRelease()
+        public bool TryRelease()
         {
             if (device != IntPtr.Zero)
             {
@@ -157,6 +157,12 @@ namespace VoiceMystery
 
         internal static readonly uint HeaderSize = (uint)Marshal.SizeOf(typeof(WaveHeader));
 
+    }
+
+    internal interface IWaveCapture
+    {
+        void Start();
+        bool TryRelease();
     }
 
     internal interface IWaveInput
@@ -213,7 +219,7 @@ namespace VoiceMystery
         internal const int ReleaseIntervalMilliseconds = 100;
         internal const int ReleaseAttempts = 8;
         private readonly IWaveInput input;
-        private WaveRecording owner;
+        private IWaveCapture owner;
         private int remainingAttempts;
 
         internal RecordingCapture(IWaveInput input)
@@ -225,13 +231,30 @@ namespace VoiceMystery
         internal bool IsRecording { get; private set; }
         internal bool IsReleasing { get { return owner != null && !IsRecording && remainingAttempts > 0; } }
         internal bool ReleaseFailed { get { return owner != null && !IsRecording && remainingAttempts == 0; } }
-        internal bool BufferCompleted { get { return IsRecording && owner.BufferCompleted; } }
+        internal bool BufferCompleted { get { return IsRecording && owner is WaveRecording && ((WaveRecording)owner).BufferCompleted; } }
+        internal bool IsHandsFree { get { return IsRecording && owner is HandsFreeCapture; } }
+        internal bool IsSpeaking { get { return IsHandsFree && ((HandsFreeCapture)owner).IsSpeaking; } }
+
+        internal void StartHandsFree()
+        {
+            Start(new HandsFreeCapture(input));
+        }
+
+        internal byte[] PollHandsFree()
+        {
+            return IsHandsFree ? ((HandsFreeCapture)owner).Poll() : null;
+        }
 
         internal void Start()
         {
+            Start(new WaveRecording(input));
+        }
+
+        private void Start(IWaveCapture capture)
+        {
             if (!CanStart)
                 throw new InvalidOperationException("The microphone is still owned by an earlier recording.");
-            owner = new WaveRecording(input);
+            owner = capture;
             try
             {
                 owner.Start();
@@ -246,9 +269,9 @@ namespace VoiceMystery
 
         internal byte[] Finish()
         {
-            if (!IsRecording)
+            if (!IsRecording || !(owner is WaveRecording))
                 return null;
-            try { return owner.Stop(); }
+            try { return ((WaveRecording)owner).Stop(); }
             finally { BeginRelease(); }
         }
 
