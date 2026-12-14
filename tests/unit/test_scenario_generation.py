@@ -115,6 +115,10 @@ class PromptTests(unittest.TestCase):
         self.assertIn("最大16階層", prompt)
         self.assertIn("最大4意図", prompt)
         self.assertIn("1回の質問につき1つの質問意図だけ", prompt)
+        self.assertIn("指定された文字列を完全一致で使用してください", prompt)
+        self.assertIn('world.setting は「屋敷」、world.location は「書斎」', prompt)
+        self.assertIn("エレナの人物IDは elena", prompt)
+        self.assertIn("非対話人物には立ち絵を指定しない", prompt)
 
     def test_reads_registered_assets_by_kind(self):
         with (patch("game.scenario_assets.BACKGROUND_ASSET_IDS", frozenset({"bg_two", "bg_one"})),
