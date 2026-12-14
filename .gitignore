@@ -57,6 +57,7 @@ play_history/
 recordings/
 generated_audio/
 /scenarios/generated/
+/artifacts/scenario_generation_trials/
 
 # 個別の利用条件がある非公開素材
 private/

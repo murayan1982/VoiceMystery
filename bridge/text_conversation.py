@@ -9,7 +9,7 @@ import re
 import unicodedata
 from uuid import uuid4
 
-from bridge.config import load_config
+from bridge.config import Configuration, load_config
 from bridge.framework_runtime import FrameworkRuntime
 from bridge.deduction_analysis import DeductionAnalyzer
 from bridge.intent_analysis import IntentAnalyzer, IntentAnalysisError, IntentResult, unique_json_object
@@ -133,9 +133,9 @@ class TextConversation:
 class FrameworkTextProvider:
     """Use one verified public FW session for each explicitly enabled request."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, config: Configuration | None = None) -> None:
         self._runtime = FrameworkRuntime()
-        self._config = None
+        self._config = config
 
     def generate(self, request: LLMRequest) -> ProviderResult[str]:
         failure = ProviderResult(request.request_id, ResultStatus.PROVIDER_ERROR)
