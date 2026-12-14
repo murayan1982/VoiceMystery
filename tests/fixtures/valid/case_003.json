@@ -1,0 +1,289 @@
+{
+  "schema_version": "1.0",
+  "metadata": {
+    "id": "CASE-003",
+    "title": "止まった懐中時計",
+    "source": "generated",
+    "genre": "mystery",
+    "difficulty": "standard",
+    "estimated_minutes": 12
+  },
+  "world": {
+    "setting": "屋敷",
+    "location": "書斎",
+    "background_asset_id": "bg_manor_study",
+    "incident_type": "loss",
+    "missing_item": "展示用の懐中時計"
+  },
+  "characters": [
+    {
+      "id": "elena",
+      "name": "エレナ",
+      "role": "展示品の管理係",
+      "interactive": true,
+      "personality": "聞かれた資料を落ち着いて案内する。",
+      "portrait_asset_id": "portrait_elena_normal"
+    },
+    {
+      "id": "butler",
+      "name": "執事",
+      "role": "書斎の清掃担当",
+      "interactive": false,
+      "personality": "日々の担当業務を丁寧に進める。"
+    }
+  ],
+  "public_overview": "屋敷の書斎で展示していた懐中時計が、点検の際に見当たらなくなった。展示台に当日の点検票が残っている。書斎でエレナに聞き、点検票の記載を確かめよう。",
+  "truth": {
+    "actor_id": "butler",
+    "method_id": "cleaning_entry",
+    "motive_id": "repair",
+    "location_id": "toolbox",
+    "summary": "執事は止まった懐中時計を修理に出すため、書斎の清掃中に時計を取り外して、最初に清掃用の道具箱へ入れた。"
+  },
+  "facts": [
+    {
+      "id": "FT-001",
+      "canonical_text": "09:00の点検時、展示台に管理番号W14の懐中時計があり、針が止まっていた。09:20の次の点検で消失が発覚した。点検票に、その間に予定されていた書斎作業の当番表への参照がある。"
+    },
+    {
+      "id": "FT-002",
+      "canonical_text": "09:08に清掃立会のもとで執事が書斎に入室した。09:00から09:20まで時計が置かれた書斎に入ったのはその1回だけで、当番表には清掃時の装備点検映像への参照がある。"
+    },
+    {
+      "id": "FT-003",
+      "canonical_text": "09:09の清掃時の装備点検映像には、執事が展示台から管理番号W14の時計を取り上げる姿が映る。映像は時計を取り上げた時点から、執事が同じ場所で最初に道具箱へ入れて閉じるまで連続している。"
+    },
+    {
+      "id": "FT-004",
+      "canonical_text": "執事署名の08:55の修理票には、止まったW14の時計の修理を依頼し、清掃時に回収して受渡しまで一時保管する、とある。09:30に道具箱からW14を回収し、09:40に聞き込みを始めた。"
+    }
+  ],
+  "testimonies": [
+    {
+      "id": "TS-001",
+      "speaker_id": "butler",
+      "canonical_text": "清掃の間、時計を展示台から動かしていません。",
+      "truthfulness": "false",
+      "contradicts_fact_ids": [
+        "FT-003"
+      ]
+    }
+  ],
+  "clues": [
+    {
+      "id": "CL-001",
+      "title": "展示台の点検票",
+      "canonical_evidence": "09:00、管理番号W14の時計は展示台にあり、針が止まっていた。09:20には見当たらなかった。点検票の備考欄に、点検間の書斎作業を記録した当番表が案内されている。",
+      "fact_ids": [
+        "FT-001"
+      ],
+      "testimony_ids": [],
+      "required": true
+    },
+    {
+      "id": "CL-002",
+      "title": "当番表と清掃立会記録",
+      "canonical_evidence": "点検間の入室は、09:08に立会のもとで入った清掃担当の執事だけだった。当番表の機材欄には清掃時の装備点検映像の参照がある。",
+      "fact_ids": [
+        "FT-002"
+      ],
+      "testimony_ids": [],
+      "required": true
+    },
+    {
+      "id": "CL-003",
+      "title": "装備点検映像",
+      "canonical_evidence": "09:09の連続映像で、執事は清掃中に展示台からW14の時計を取り上げ、同じ場所で道具箱へ最初に入れて閉じた。執事は時計を動かしていないと述べたが、この記録と一致しない。箱には修理票の受付番号札がある。",
+      "fact_ids": [
+        "FT-003"
+      ],
+      "testimony_ids": [
+        "TS-001"
+      ],
+      "required": true
+    },
+    {
+      "id": "CL-004",
+      "title": "修理票と回収記録",
+      "canonical_evidence": "執事署名の08:55の修理票は、針が止まったW14を修理に出し、清掃中に回収して受渡しまで一時保管する計画を記録している。09:30に道具箱からW14を回収した。",
+      "fact_ids": [
+        "FT-004"
+      ],
+      "testimony_ids": [],
+      "required": true
+    }
+  ],
+  "intents": [
+    {
+      "id": "ask_duty_roster",
+      "label": "当番表",
+      "description": "点検票が案内する書斎の入室と作業の記録について尋ねる。"
+    },
+    {
+      "id": "ask_equipment_video",
+      "label": "装備点検映像",
+      "description": "当番表に記載された清掃時の映像について尋ねる。"
+    },
+    {
+      "id": "ask_service_order",
+      "label": "修理票",
+      "description": "箱の受付番号札に対応する作業記録について尋ねる。"
+    }
+  ],
+  "deduction_vocabulary": {
+    "actor": [
+      {
+        "id": "elena",
+        "label": "エレナ",
+        "aliases": []
+      },
+      {
+        "id": "butler",
+        "label": "執事",
+        "aliases": []
+      }
+    ],
+    "method": [
+      {
+        "id": "inspection_entry",
+        "label": "展示点検時の入室",
+        "aliases": []
+      },
+      {
+        "id": "cleaning_entry",
+        "label": "清掃時の入室",
+        "aliases": []
+      }
+    ],
+    "motive": [
+      {
+        "id": "repair",
+        "label": "修理",
+        "aliases": []
+      },
+      {
+        "id": "replace_display",
+        "label": "展示品の入れ替え",
+        "aliases": []
+      },
+      {
+        "id": "sell",
+        "label": "売却",
+        "aliases": []
+      }
+    ],
+    "location": [
+      {
+        "id": "display_cabinet",
+        "label": "展示棚",
+        "aliases": []
+      },
+      {
+        "id": "toolbox",
+        "label": "道具箱",
+        "aliases": []
+      },
+      {
+        "id": "desk_drawer",
+        "label": "机の引き出し",
+        "aliases": []
+      }
+    ]
+  },
+  "disclosure_rules": [
+    {
+      "id": "rule_clue_1",
+      "target_clue_id": "CL-001",
+      "conditions": {
+        "type": "initial"
+      }
+    },
+    {
+      "id": "rule_clue_2",
+      "target_clue_id": "CL-002",
+      "conditions": {
+        "type": "intent_matches",
+        "intent_ids": [
+          "ask_duty_roster"
+        ]
+      }
+    },
+    {
+      "id": "rule_clue_3",
+      "target_clue_id": "CL-003",
+      "conditions": {
+        "all": [
+          {
+            "type": "clue_discovered",
+            "clue_id": "CL-002"
+          },
+          {
+            "type": "intent_matches",
+            "intent_ids": [
+              "ask_equipment_video"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "rule_clue_4",
+      "target_clue_id": "CL-004",
+      "conditions": {
+        "all": [
+          {
+            "type": "clue_discovered",
+            "clue_id": "CL-003"
+          },
+          {
+            "type": "intent_matches",
+            "intent_ids": [
+              "ask_service_order"
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "deduction_rules": {
+    "actor": {
+      "points": 25,
+      "evidence_clue_ids": [
+        "CL-003"
+      ]
+    },
+    "method": {
+      "points": 25,
+      "evidence_clue_ids": [
+        "CL-002",
+        "CL-003"
+      ]
+    },
+    "motive": {
+      "points": 25,
+      "evidence_clue_ids": [
+        "CL-004"
+      ]
+    },
+    "location": {
+      "points": 25,
+      "evidence_clue_ids": [
+        "CL-003"
+      ]
+    }
+  },
+  "endings": {
+    "complete": {
+      "title": "完全解決",
+      "text": "四つの推理が記録と一致し、事件の経緯が明らかになった。"
+    },
+    "partial": {
+      "title": "部分解決",
+      "text": "事件の一部を突き止めた。記録を照らし合わせれば残る疑問を確認できる。"
+    },
+    "unresolved": {
+      "title": "未解決",
+      "text": "手元に残る記録から、もう一度事件の経緯をたどろう。"
+    }
+  }
+}

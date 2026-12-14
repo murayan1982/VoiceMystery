@@ -1,0 +1,268 @@
+{
+  "schema_version": "1.0",
+  "metadata": {
+    "id": "CASE-002",
+    "title": "消えた手紙",
+    "source": "generated",
+    "genre": "mystery",
+    "difficulty": "standard",
+    "estimated_minutes": 12
+  },
+  "world": {
+    "setting": "屋敷",
+    "location": "書斎",
+    "background_asset_id": "bg_manor_study",
+    "incident_type": "theft",
+    "missing_item": "封印された会計監査の手紙"
+  },
+  "characters": [
+    {
+      "id": "elena",
+      "name": "エレナ",
+      "role": "帳簿整理係",
+      "interactive": true,
+      "personality": "聞かれた資料を落ち着いて案内する。",
+      "portrait_asset_id": "portrait_elena_normal"
+    },
+    {
+      "id": "owner",
+      "name": "主人",
+      "role": "屋敷の管理者",
+      "interactive": false,
+      "personality": "日々の担当業務を丁寧に進める。"
+    },
+    {
+      "id": "butler",
+      "name": "執事",
+      "role": "鍵の立会担当",
+      "interactive": false,
+      "personality": "日々の担当業務を丁寧に進める。"
+    }
+  ],
+  "public_overview": "監査に使う封印された手紙が屋敷の書斎から消えた。手紙の閲覧記録には最後に確認された時刻がある。書斎でエレナに聞き、閲覧記録と鍵の記録から調べよう。",
+  "truth": {
+    "actor_id": "owner",
+    "method_id": "main_key",
+    "motive_id": "conceal_secret",
+    "location_id": "locked_box",
+    "summary": "主人は監査で未申告の支出が露見するのを防ぐため、本鍵で書斎に入り、手紙を持ち出して最初に書斎入口脇の廊下にある鍵付きの箱へ入れた。"
+  },
+  "facts": [
+    {
+      "id": "FT-001",
+      "canonical_text": "16:00、執事が書斎の机で封印済みの監査の手紙を確認した。16:15の監査準備で消失が発覚した。書斎の入室経路は記録機付きの扉だけで、この間の出入りは16:05の1回だった。"
+    },
+    {
+      "id": "FT-002",
+      "canonical_text": "16:05の扉の記録は本鍵による解錠を示す。定点映像には一人で入室した主人が、封蝋の印と管理番号が一致する手紙を手に退出する様子が映っている。予備鍵の保管封印は16:15まで無傷だった。"
+    },
+    {
+      "id": "FT-003",
+      "canonical_text": "主人が16:03に送った署名付き指示には、未申告の支出が露見しないよう監査の手紙を隠す、とある。"
+    },
+    {
+      "id": "FT-004",
+      "canonical_text": "廊下と資料保管棚の連続映像には、主人が退出直後、他の場所へ入置することなく書斎入口脇の廊下にある鍵付きの箱に手紙を入れる様子が映っている。16:30にその箱から封蝋の印と管理番号の一致する手紙を回収し、16:40に聞き込みを始めた。"
+    }
+  ],
+  "testimonies": [
+    {
+      "id": "TS-001",
+      "speaker_id": "owner",
+      "canonical_text": "16:05に書斎へ入ったことはありません。",
+      "truthfulness": "false",
+      "contradicts_fact_ids": [
+        "FT-002"
+      ]
+    }
+  ],
+  "clues": [
+    {
+      "id": "CL-001",
+      "title": "閲覧記録",
+      "canonical_evidence": "16:00に封印済みの監査の手紙を机で確認し、16:15に消失が発覚した。書斎への出入りは16:05の1回のみ。扉の鍵の記録と定点映像で、その入室を調べられる。",
+      "fact_ids": [
+        "FT-001"
+      ],
+      "testimony_ids": [],
+      "required": true
+    },
+    {
+      "id": "CL-002",
+      "title": "鍵と定点映像の記録",
+      "canonical_evidence": "16:05、主人が本鍵で開錠して単独で入室し、封蝋の印と管理番号が一致する手紙を手に退出した。予備鍵の封印は消失発覚まで無傷だった。本人は16:05の入室を否定している。映像整理表には監査指示の控えと資料保管棚の照合記録がある。",
+      "fact_ids": [
+        "FT-002"
+      ],
+      "testimony_ids": [
+        "TS-001"
+      ],
+      "required": true
+    },
+    {
+      "id": "CL-003",
+      "title": "監査指示と回収の記録",
+      "canonical_evidence": "主人の16:03の署名付き指示には、未申告の支出が露見しないよう監査の手紙を隠す、とある。連続映像では、主人は退出直後に手紙を入口脇の廊下にある鍵付きの箱へ入れた。途中で別の場所へ入置していない。16:30、その箱から同じ封蝋の印と管理番号の手紙を回収した。",
+      "fact_ids": [
+        "FT-003",
+        "FT-004"
+      ],
+      "testimony_ids": [],
+      "required": true
+    }
+  ],
+  "intents": [
+    {
+      "id": "ask_key_record",
+      "label": "鍵の記録",
+      "description": "書斎の出入りに使われた鍵や定点映像について尋ねる。"
+    },
+    {
+      "id": "ask_audit_records",
+      "label": "監査関係の記録",
+      "description": "監査指示の控えや資料保管棚の照合記録について尋ねる。"
+    }
+  ],
+  "deduction_vocabulary": {
+    "actor": [
+      {
+        "id": "elena",
+        "label": "エレナ",
+        "aliases": []
+      },
+      {
+        "id": "owner",
+        "label": "主人",
+        "aliases": []
+      },
+      {
+        "id": "butler",
+        "label": "執事",
+        "aliases": []
+      }
+    ],
+    "method": [
+      {
+        "id": "spare_key",
+        "label": "予備鍵",
+        "aliases": []
+      },
+      {
+        "id": "main_key",
+        "label": "本鍵",
+        "aliases": []
+      }
+    ],
+    "motive": [
+      {
+        "id": "prevent_damage",
+        "label": "資料の保護",
+        "aliases": []
+      },
+      {
+        "id": "conceal_secret",
+        "label": "秘密の隠蔽",
+        "aliases": []
+      },
+      {
+        "id": "deliver_letter",
+        "label": "手紙の受け渡し",
+        "aliases": []
+      }
+    ],
+    "location": [
+      {
+        "id": "locked_box",
+        "label": "鍵付きの箱",
+        "aliases": []
+      },
+      {
+        "id": "desk_drawer",
+        "label": "机の引き出し",
+        "aliases": []
+      },
+      {
+        "id": "document_shelf",
+        "label": "資料棚",
+        "aliases": []
+      }
+    ]
+  },
+  "disclosure_rules": [
+    {
+      "id": "rule_clue_1",
+      "target_clue_id": "CL-001",
+      "conditions": {
+        "type": "initial"
+      }
+    },
+    {
+      "id": "rule_clue_2",
+      "target_clue_id": "CL-002",
+      "conditions": {
+        "type": "intent_matches",
+        "intent_ids": [
+          "ask_key_record"
+        ]
+      }
+    },
+    {
+      "id": "rule_clue_3",
+      "target_clue_id": "CL-003",
+      "conditions": {
+        "all": [
+          {
+            "type": "clue_discovered",
+            "clue_id": "CL-002"
+          },
+          {
+            "type": "intent_matches",
+            "intent_ids": [
+              "ask_audit_records"
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "deduction_rules": {
+    "actor": {
+      "points": 25,
+      "evidence_clue_ids": [
+        "CL-002"
+      ]
+    },
+    "method": {
+      "points": 25,
+      "evidence_clue_ids": [
+        "CL-002"
+      ]
+    },
+    "motive": {
+      "points": 25,
+      "evidence_clue_ids": [
+        "CL-003"
+      ]
+    },
+    "location": {
+      "points": 25,
+      "evidence_clue_ids": [
+        "CL-003"
+      ]
+    }
+  },
+  "endings": {
+    "complete": {
+      "title": "完全解決",
+      "text": "四つの推理が記録と一致し、事件の経緯が明らかになった。"
+    },
+    "partial": {
+      "title": "部分解決",
+      "text": "事件の一部を突き止めた。記録を照らし合わせれば残る疑問を確認できる。"
+    },
+    "unresolved": {
+      "title": "未解決",
+      "text": "手元に残る記録から、もう一度事件の経緯をたどろう。"
+    }
+  }
+}
