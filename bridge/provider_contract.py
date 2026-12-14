@@ -49,6 +49,13 @@ class AudioArtifactRef:
 
 
 @dataclass(frozen=True, slots=True)
+class Mp3Audio:
+    """Bounded playback bytes copied from a closed Framework artifact stream."""
+
+    data: bytes = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
 class FakeAudioRef:
     """Test-only marker. Contains no audio or playback path."""
 
@@ -89,5 +96,5 @@ class STTProvider(Protocol):
 class TTSProvider(Protocol):
     def synthesize(
         self, request: TTSRequest
-    ) -> ProviderResult[AudioArtifactRef | FakeAudioRef]:
+    ) -> ProviderResult[AudioArtifactRef | FakeAudioRef | Mp3Audio]:
         ...

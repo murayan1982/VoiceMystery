@@ -275,6 +275,7 @@ namespace VoiceMystery
             string availability;
             switch (status.Availability)
             {
+                case "available": availability = "\u5229\u7528\u53ef\uff08\u8a2d\u5b9a\u30fb\u5b9f\u884c\u8a31\u53ef\u3042\u308a\uff09"; break;
                 case "test_available": availability = "利用可（テスト接続）"; break;
                 case "not_configured": availability = "利用不可（未設定）"; break;
                 case "execution_disabled": availability = "利用不可（実行無効）"; break;
@@ -407,15 +408,15 @@ namespace VoiceMystery
                     SetStatus("マイクを解放できなかったため読み上げを開始できません。");
                     return;
                 }
-                byte[] wav = await client.SynthesizeAsync(owner, turn, cancellation.Task);
+                PlaybackAudio audio = await client.SynthesizeAsync(owner, turn, cancellation.Task);
                 if (!IsCurrentSpeech(owner, view, cancellation))
                     return;
-                if (wav == null)
+                if (audio == null)
                 {
                     SetStatus("読み上げを取り消しました。");
                     return;
                 }
-                await ReplyPlayback.PlayAsync(wav, audioSettings.Volume, cancellation.Task, () => IsCurrentSpeech(owner, view, cancellation),
+                await ReplyPlayback.PlayAsync(audio, audioSettings.Volume, cancellation.Task, () => IsCurrentSpeech(owner, view, cancellation),
                     () =>
                     {
                         SetStatus("読み上げ中です…");

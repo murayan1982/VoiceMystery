@@ -10,8 +10,17 @@ from uuid import UUID
 
 SAMPLE_RATE = 16_000
 MAX_FRAMES = 30 * SAMPLE_RATE
+MAX_MP3_BYTES = MAX_FRAMES * 2 + 4096
+
+
 _PCM_FORMAT = (1, SAMPLE_RATE, SAMPLE_RATE * 2, 2, 16)
 _PCM_SUBFORMAT = UUID("00000001-0000-0010-8000-00aa00389b71").bytes_le
+
+
+def valid_mp3(data: bytes) -> bool:
+    """Bound playback input and recognize an ID3 header or MPEG frame sync."""
+    return (isinstance(data, bytes) and 10 <= len(data) <= MAX_MP3_BYTES
+            and (data.startswith(b"ID3") or (data[0] == 0xff and data[1] & 0xe0 == 0xe0)))
 
 
 def _is_pcm_format(wav: bytes, start: int, size: int) -> bool:

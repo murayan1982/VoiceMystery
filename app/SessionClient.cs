@@ -185,6 +185,18 @@ namespace VoiceMystery
         }
     }
 
+    internal sealed class PlaybackAudio
+    {
+        internal readonly byte[] Data;
+        internal readonly bool IsMp3;
+
+        internal PlaybackAudio(byte[] data, bool isMp3)
+        {
+            Data = data;
+            IsMp3 = isMp3;
+        }
+    }
+
     internal sealed class SessionResponse
     {
         internal readonly PublicSession State;
@@ -194,13 +206,13 @@ namespace VoiceMystery
         internal readonly string[] Interpretation;
         internal readonly int? Score;
         internal readonly EndingDetails Ending;
-        internal readonly byte[] Audio;
+        internal readonly PlaybackAudio Audio;
         internal readonly VoiceStatus Voice;
         internal readonly bool IsNewTurn;
 
         internal SessionResponse(PublicSession state, string replyText, HistoryPage history = null,
             string proposalId = null, string[] interpretation = null, int? score = null, EndingDetails ending = null,
-            byte[] audio = null, VoiceStatus voice = null, bool isNewTurn = false)
+            PlaybackAudio audio = null, VoiceStatus voice = null, bool isNewTurn = false)
         {
             State = state;
             ReplyText = replyText;
@@ -267,7 +279,7 @@ namespace VoiceMystery
             return result == null ? null : result.ReplyText;
         }
 
-        internal async Task<byte[]> SynthesizeAsync(PublicSession current, int turn, Task cancellation)
+        internal async Task<PlaybackAudio> SynthesizeAsync(PublicSession current, int turn, Task cancellation)
         {
             SessionResponse result = await GenerateAsync("synthesize", current,
                 new Dictionary<string, object> { { "turn", turn } }, cancellation, () => { });
@@ -758,15 +770,20 @@ namespace VoiceMystery
             {
                 Require(current != null && current.Phase == "INVESTIGATING"
                     && Text(outer["session_id"]) == current.Id && Number(outer["state_version"]) == current.Version);
-                var audioPayload = Object(payload, "turn", "wav_base64");
+                bool isMp3 = payload.Element("mp3_base64") != null;
+                string field = isMp3 ? "mp3_base64" : "wav_base64";
+                var audioPayload = Object(payload, "turn", field);
                 Require(speechTurn.HasValue && speechTurn.Value > 0 && speechTurn.Value <= current.TurnCount
                     && Number(audioPayload["turn"]) == speechTurn.Value);
-                const int maxWavBytes = 30 * 16000 * 2 + 4096;
-                string encoded = Text(audioPayload["wav_base64"]);
-                Require(encoded.Length <= 4 * ((maxWavBytes + 2) / 3));
-                byte[] wav = Convert.FromBase64String(encoded);
-                Require(wav.Length >= 44 && wav.Length <= maxWavBytes);
-                return new SessionResponse(null, null, audio: wav);
+                const int maxAudioBytes = 30 * 16000 * 2 + 4096;
+                string encoded = Text(audioPayload[field]);
+                Require(encoded.Length <= 4 * ((maxAudioBytes + 2) / 3));
+                byte[] audio = Convert.FromBase64String(encoded);
+                Require(audio.Length <= maxAudioBytes && audio.Length >= (isMp3 ? 10 : 44));
+                if (isMp3)
+                    Require((audio[0] == 'I' && audio[1] == 'D' && audio[2] == '3')
+                        || (audio[0] == 0xff && (audio[1] & 0xe0) == 0xe0));
+                return new SessionResponse(null, null, audio: new PlaybackAudio(audio, isMp3));
             }
             if (command == "transcribe")
             {
@@ -940,7 +957,7 @@ namespace VoiceMystery
             string availability = Text(entry["availability"]);
             Require(provider == providerName || provider == "unknown");
             Require(settings == "configured" || settings == "not_configured" || settings == "configuration_error");
-            Require(availability == "test_available" || availability == "not_configured"
+            Require(availability == "available" || availability == "test_available" || availability == "not_configured"
                 || availability == "execution_disabled" || availability == "not_connected"
                 || availability == "unsupported_provider" || availability == "configuration_error");
             return new VoiceProviderStatus(provider, settings, availability);

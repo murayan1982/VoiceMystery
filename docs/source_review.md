@@ -57,3 +57,9 @@ ChatWindow.cs CanListenHandsFree/PollHandsFree: 再生中のみヘッドホン�
 - 修正後FWC-19は公開テキストfactoryのシグネチャ、公開セッションメソッド、SDK生成経路、factoryの呼び出し前拒否を確認した。実テキストfactory呼び出し、実SDKクライアント生成、実API通信は各0件。実テキストセッション生成・終了・応答生成は `NOT_RUN / DEFERRED_TO_VM-3g`。VM-3gではSDKクライアント生成と実API通信の許可を分ける。
 - 通信禁止ガードの適用範囲は検証用Python子プロセス。OS全体の通信遮断は検証対象外だった。正式FW ZIPとの同一性は `NOT_VERIFIED`。
 - 将来の改善候補として、SDKクライアントを生成せずにテキストセッションを組み立てられる、FWの公開Fake注入経路を記録する。
+
+## VM-5l ElevenLabs接続用FW差分
+
+FWはv6.0.0タグの `61e15f62d1ecc5faee016abae82200f8de56c5dd` を親とする `d5f715fcd7731cf9a52b6f1b1358dd26c4f64bfd` を使用する。タグと指定コミットの差分4ファイルを既存の `vendor/ai-character-framework-6.0.0` に取り込んだ。対象は `framework/audio/_provider_adapter.py`、`framework/audio/voice_output.py`、`docs/public_facade.md`、`tests/test_voice_output_session_artifacts.py`。既設 `.env` とローカルの `config/defaults.py` を保持した。取込前に、タグの追跡643ファイルのうちローカルの `config/defaults.py` を除く642ファイルが、改行の差を除いて一致することを確認した。
+
+再現時はFWリポジトリで `git diff --binary --output=<FWパッチ> 61e15f62d1ecc5faee016abae82200f8de56c5dd d5f715fcd7731cf9a52b6f1b1358dd26c4f64bfd` を実行する。VoiceMysteryのルートで `git apply --check --directory=vendor/ai-character-framework-6.0.0 <FWパッチ>` が通った後、同じ `--directory` で適用する。TTS起動前には公開成果物APIの実行ファイル2件をハッシュ照合する。独立したFW ZIPとの同一性判定は従来の `NOT_VERIFIED` を維持する。

@@ -5,22 +5,22 @@ from contextlib import closing
 from math import isfinite
 from pathlib import Path
 import re
-from threading import TIMEOUT_MAX, BoundedSemaphore, Condition, Lock, Thread
+from threading import TIMEOUT_MAX, BoundedSemaphore, Condition, Event, Lock, Thread
 from time import monotonic
 from typing import TYPE_CHECKING, Generic, TypeVar
 from uuid import uuid4
 
 from bridge.framework_runtime import FrameworkRuntime
 from bridge.provider_contract import (
-    AudioArtifactRef, FakeAudioRef, ProviderResult, ResultStatus,
+    AudioArtifactRef, FakeAudioRef, Mp3Audio, ProviderResult, ResultStatus,
     STTProvider, STTRequest, TTSProvider, TTSRequest,
 )
-from bridge.voice_audio import RecordingStore, SAMPLE_RATE
+from bridge.voice_audio import RecordingStore, SAMPLE_RATE, valid_mp3
 
 if TYPE_CHECKING:
     from bridge.config import Configuration
 
-type AudioReference = AudioArtifactRef | FakeAudioRef
+type AudioReference = AudioArtifactRef | FakeAudioRef | Mp3Audio
 _Value = TypeVar("_Value")
 _AUDIO_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 
@@ -31,6 +31,8 @@ def _nonblank_text(value: object) -> bool:
 
 
 def _valid_audio_ref(value: object) -> bool:
+    if isinstance(value, Mp3Audio):
+        return valid_mp3(value.data)
     if isinstance(value, AudioArtifactRef):
         return isinstance(value.artifact_id, str) and _AUDIO_ID.fullmatch(value.artifact_id) is not None
     return isinstance(value, FakeAudioRef) and _nonblank_text(value.test_id)
@@ -84,13 +86,39 @@ class AudioOperation(Generic[_Value]):
 class VoiceProcessor:
     """Own one current request in each direction and cap outstanding provider calls."""
 
-    def __init__(self, stt: STTProvider, tts: TTSProvider, *, recordings: RecordingStore | None = None) -> None:
+    def __init__(
+        self, stt: STTProvider | None, tts: TTSProvider | None, *,
+        recordings: RecordingStore | None = None,
+        stop_providers: tuple[Callable[[], bool], ...] = (),
+    ) -> None:
         self._stt = stt
         self._tts = tts
         self._recordings = recordings if recordings is not None else RecordingStore()
         self._lock = Lock()
         self._slots = BoundedSemaphore(4)
         self._current: dict[str, AudioOperation] = {}
+        self._stop_providers = stop_providers
+        self._closed = False
+        self._workers = 0
+        self._drained = Event()
+        self._drained.set()
+
+    def stop_audio(self, *, timeout: float) -> bool:
+        """Stop starting audio work, and wait for workers and files to drain."""
+        with self._lock:
+            self._closed = True
+            for operation in self._current.values():
+                operation.cancel()
+        try:
+            for stop in self._stop_providers:
+                stop()
+            if not self._drained.wait(timeout):
+                return False
+            # Even a worker already out of its staging context can fail to reap.
+            reaped = [stop() for stop in self._stop_providers]
+            return all(reaped)
+        except OSError:
+            return False
 
     def transcribe(self, wav: bytes, *, timeout: float = 45) -> AudioOperation[str]:
         """Stage capture bytes and start transcription without blocking the caller."""
@@ -98,6 +126,8 @@ class VoiceProcessor:
         request_id = operation.request_id
 
         def call() -> ProviderResult[str]:
+            if self._stt is None:
+                return ProviderResult(request_id, ResultStatus.PROVIDER_ERROR)
             with self._recordings.stage(request_id, wav):
                 if not operation._pending():
                     return ProviderResult(request_id, ResultStatus.CANCELLED)
@@ -112,7 +142,7 @@ class VoiceProcessor:
         request_id = operation.request_id
 
         def call() -> ProviderResult[AudioReference]:
-            if not _nonblank_text(confirmed_text):
+            if self._tts is None or not _nonblank_text(confirmed_text):
                 return ProviderResult(request_id, ResultStatus.PROVIDER_ERROR)
             return self._tts.synthesize(TTSRequest(request_id, confirmed_text))
 
@@ -128,16 +158,7 @@ class VoiceProcessor:
         self, lane: str, operation: AudioOperation[_Value], call: Callable[[], ProviderResult[_Value]],
         valid_value: Callable[[object], bool],
     ) -> None:
-        with self._lock:
-            previous = self._current.get(lane)
-            if previous is not None:
-                previous.cancel()
-            self._current[lane] = operation
-
         request_id = operation.request_id
-        if not self._slots.acquire(blocking=False):
-            operation._settle(ProviderResult(request_id, ResultStatus.PROVIDER_ERROR))
-            return
 
         def run() -> None:
             try:
@@ -152,14 +173,34 @@ class VoiceProcessor:
             except Exception:
                 result = ProviderResult(request_id, ResultStatus.PROVIDER_ERROR)
             finally:
-                self._slots.release()
+                with self._lock:
+                    self._release_worker()
             operation._settle(result)
 
-        try:
-            Thread(target=run, name=f"voice-{lane}", daemon=True).start()
-        except RuntimeError:
-            self._slots.release()
-            operation._settle(ProviderResult(request_id, ResultStatus.PROVIDER_ERROR))
+        with self._lock:
+            if self._closed:
+                operation.cancel()
+                return
+            previous = self._current.get(lane)
+            if previous is not None:
+                previous.cancel()
+            self._current[lane] = operation
+            if not self._slots.acquire(blocking=False):
+                operation._settle(ProviderResult(request_id, ResultStatus.PROVIDER_ERROR))
+                return
+            self._workers += 1
+            self._drained.clear()
+            try:
+                Thread(target=run, name=f"voice-{lane}", daemon=True).start()
+            except RuntimeError:
+                self._release_worker()
+                operation._settle(ProviderResult(request_id, ResultStatus.PROVIDER_ERROR))
+
+    def _release_worker(self) -> None:
+        self._slots.release()
+        self._workers -= 1
+        if not self._workers:
+            self._drained.set()
 
 
 class FrameworkMockVoiceProvider:

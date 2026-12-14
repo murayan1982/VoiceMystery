@@ -9,12 +9,13 @@ namespace VoiceMystery
 {
     internal static class ReplyPlayback
     {
-        internal static async Task PlayAsync(byte[] wav, int volume, Task stop, Func<bool> isCurrent,
+        internal static async Task PlayAsync(PlaybackAudio audio, int volume, Task stop, Func<bool> isCurrent,
             Action playbackStarted, Action playbackEnded, Action<Action> registerStop)
         {
             if (!isCurrent())
                 return;
-            string path = Path.Combine(Path.GetTempPath(), "VoiceMystery-playback-" + Guid.NewGuid().ToString("N") + ".wav");
+            string path = Path.Combine(Path.GetTempPath(), "VoiceMystery-playback-" + Guid.NewGuid().ToString("N")
+                + (audio.IsMp3 ? ".mp3" : ".wav"));
             bool ownsFile = false;
             var player = new MediaPlayer { Volume = volume / 100.0 };
             bool playerClosed = false;
@@ -43,7 +44,7 @@ namespace VoiceMystery
                 using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
                     ownsFile = true;
-                    stream.Write(wav, 0, wav.Length);
+                    stream.Write(audio.Data, 0, audio.Data.Length);
                 }
                 player.MediaOpened += (sender, args) =>
                 {

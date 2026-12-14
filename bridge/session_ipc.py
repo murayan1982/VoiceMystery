@@ -18,15 +18,19 @@ from game.investigation_context import PreparedInvestigation, finalize_reply_tex
 from game.scenario_schema import ScenarioSchemaError
 from game.scenario_validation import ScenarioValidationError
 from bridge.config import ConfigurationError, load_config
+from bridge.live_stt import configured_stt
+from bridge.live_tts import configured_tts, tts_configured
 from bridge.deduction_analysis import DeductionAnalysisError, valid_answers
 from bridge.text_conversation import FrameworkTextProvider, TextConversation, TextConversationError, valid_question
 
-from bridge.provider_contract import FakeAudioRef, ResultStatus
-from bridge.voice_audio import MAX_FRAMES, validate_recording
+from bridge.provider_contract import FakeAudioRef, Mp3Audio, ResultStatus
+from bridge.voice_audio import MAX_FRAMES, RecordingStore, validate_recording, valid_mp3
+from bridge.voice_processing import VoiceProcessor
 
 _MAX_WAV_BYTES = MAX_FRAMES * 2 + 4096
 _MAX_BASE64 = 4 * ((_MAX_WAV_BYTES + 2) // 3)
 _MAX_LINE = _MAX_BASE64 + 4096
+_AUDIO_SHUTDOWN_TIMEOUT_SECONDS = 1.5
 
 _SCENARIO = _ROOT / "scenarios" / "fixed" / "case_001.json"
 _VERSION = 1
@@ -35,6 +39,7 @@ _COMMANDS = {"new_game", "start_investigation", "investigate", "commit_turn", "c
              "get_state", "get_history", "start_deduction", "return_to_investigation", "close_game", "shutdown",
              "evaluate_deduction", "cancel_deduction", "commit_deduction", "cancel_generation", "transcribe", "synthesize",
              "voice_status"}
+_UNRESOLVED_CONFIG = object()
 _GENERATION_COMMANDS = {"investigate", "evaluate_deduction", "transcribe", "synthesize"}
 
 
@@ -204,15 +209,22 @@ def _handle(controller, line):
 
 def _voice_status(controller):
     """Report only allowlisted labels and status codes, without opening a provider."""
-    try:
-        config = load_config()
-    except ConfigurationError:
+    config = getattr(controller, "voice_config", _UNRESOLVED_CONFIG)
+    if config is _UNRESOLVED_CONFIG:
+        try:
+            config = load_config()
+        except ConfigurationError:
+            config = None
+    if config is None:
         return {
             "stt": {"provider": "openai", "settings": "configuration_error", "availability": "configuration_error"},
             "tts": {"provider": "unknown", "settings": "configuration_error", "availability": "configuration_error"},
         }
 
-    def status(provider, configured, enabled, test_connected):
+    live_stt = getattr(controller, "live_stt", False)
+    live_tts = getattr(controller, "live_tts", False)
+
+    def status(provider, configured, enabled, test_connected, connected=False):
         if test_connected:
             availability = "test_available"
         elif provider == "unknown":
@@ -221,6 +233,8 @@ def _voice_status(controller):
             availability = "not_configured"
         elif not enabled:
             availability = "execution_disabled"
+        elif connected:
+            availability = "available"
         else:
             availability = "not_connected"
         return {"provider": provider, "settings": "configured" if configured else "not_configured",
@@ -228,31 +242,27 @@ def _voice_status(controller):
 
     tts_provider = ("elevenlabs" if config.framework_voice_output_provider.strip().lower() == "elevenlabs"
                     else "unknown")
-    try:
-        voices = json.loads(config.get_secret("VOICE_MASTER") or "[]")
-    except (ValueError, RecursionError):
-        voices = []
-    has_voice = isinstance(voices, list) and any(
-        isinstance(voice, dict) and isinstance(voice.get("id"), str) and voice["id"].strip()
-        for voice in voices
-    )
     return {
         "stt": status("openai", bool(config.get_secret("OPENAI_API_KEY").strip()), config.allow_real_api,
-                      controller.voice is not None),
-        "tts": status(tts_provider, tts_provider != "unknown" and
-                      bool(config.get_secret("ELEVENLABS_API_KEY").strip()) and has_voice,
-                      config.allow_real_tts, controller.voice is not None and controller.resolve_test_audio is not None),
+                      getattr(controller, "test_voice", False), live_stt),
+        "tts": status(tts_provider, tts_configured(config), config.allow_real_tts,
+                      controller.voice is not None and controller.resolve_test_audio is not None, live_tts),
     }
 
 
 class _Controller:
     """Own session state and IPC output on one thread."""
 
-    def __init__(self, conversation, events, voice=None, resolve_test_audio=None):
+    def __init__(self, conversation, events, voice=None, resolve_test_audio=None, *,
+                 voice_config=_UNRESOLVED_CONFIG, live_stt=False, live_tts=False):
         self.manager = GameSessionManager()
         self.conversation = conversation
         self.voice = voice
         self.resolve_test_audio = resolve_test_audio
+        self.voice_config = voice_config
+        self.live_stt = live_stt
+        self.live_tts = live_tts
+        self.test_voice = voice is not None and not (live_stt or live_tts)
         self.active = None
         self.generation_ids = set()
         self.cancelled_response = None
@@ -274,7 +284,7 @@ class _Controller:
         if command == "synthesize":
             turn = payload["turn"]
             reply = self.manager.confirmed_reply(session_id, version, turn)
-            if self.voice is None:
+            if not self.live_tts and (not self.test_voice or self.resolve_test_audio is None):
                 return _error(request_id, "tts_unavailable")[0]
             audio = self.voice.synthesize(reply)
             generation = _Generation(request_id, session_id, version, command, audio=audio, turn=turn)
@@ -291,7 +301,7 @@ class _Controller:
                 validate_recording(wav)
             except ValueError:
                 return _error(request_id, "invalid_audio")[0]
-            if self.voice is None:
+            if not (self.test_voice or self.live_stt):
                 return _error(request_id, "stt_unavailable")[0]
             audio = self.voice.transcribe(wav)
             work = audio.result
@@ -333,15 +343,18 @@ class _Controller:
             if (not self.voice.is_current(result.request_id) or result.request_id != generation.audio.request_id
                     or generation.cancelled.is_set()):
                 raise GameSessionError("cancelled")
-            if not isinstance(result.value, FakeAudioRef) or self.resolve_test_audio is None:
-                # A real FW artifact is opaque until an approved resolver is available.
+            if self.live_tts and isinstance(result.value, Mp3Audio) and valid_mp3(result.value.data):
+                field, data = "mp3_base64", result.value.data
+            elif self.resolve_test_audio is not None and isinstance(result.value, FakeAudioRef):
+                data = self.resolve_test_audio(result.value)
+                if not isinstance(data, bytes) or len(data) > _MAX_WAV_BYTES:
+                    raise ValueError
+                validate_recording(data)
+                field = "wav_base64"
+            else:
                 self.events.put(("completion", (generation, "synthesize", None, "tts_unavailable")))
                 return
-            wav = self.resolve_test_audio(result.value)
-            if not isinstance(wav, bytes) or len(wav) > _MAX_WAV_BYTES:
-                raise ValueError
-            validate_recording(wav)
-            payload = {"turn": generation.turn, "wav_base64": base64.b64encode(wav).decode("ascii")}
+            payload = {"turn": generation.turn, field: base64.b64encode(data).decode("ascii")}
             self.events.put(("completion", (generation, "synthesize", payload, None)))
         except GameSessionError as error:
             self.events.put(("completion", (generation, "synthesize", None, error.code)))
@@ -372,6 +385,7 @@ class _Controller:
             self.jobs.put_nowait(None)
         except Full:
             pass
+        return not (self.live_stt or self.live_tts) or self.voice.stop_audio(timeout=_AUDIO_SHUTDOWN_TIMEOUT_SECONDS)
 
     def cancel_generation(self, session_id, version, request_id):
         state = self.manager.get_state(session_id)
@@ -487,9 +501,23 @@ def main(conversation=None, *, voice=None, resolve_test_audio=None):
     output = sys.stdout.buffer
     if conversation is None:
         conversation = TextConversation(FrameworkTextProvider())
+    try:
+        config = load_config()
+    except ConfigurationError:
+        config = None
+    stt = tts = None
+    if voice is None and config is not None:
+        recordings = RecordingStore()
+        stt = configured_stt(config, recordings)
+        tts = configured_tts(config)
+        if stt is not None or tts is not None:
+            providers = tuple(provider.stop for provider in (stt, tts) if provider is not None)
+            voice = VoiceProcessor(stt, tts, recordings=recordings, stop_providers=providers)
     events = Queue()
-    controller = _Controller(conversation, events, voice, resolve_test_audio)
+    controller = _Controller(conversation, events, voice, resolve_test_audio,
+                             voice_config=config, live_stt=stt is not None, live_tts=tts is not None)
     Thread(target=_read_requests, args=(events,), daemon=True).start()
+    exit_code = 0
     try:
         while True:
             event, value = events.get()
@@ -508,10 +536,11 @@ def main(conversation=None, *, voice=None, resolve_test_audio=None):
             if shutdown:
                 break
     except OSError:
-        return 1
+        exit_code = 1
     finally:
-        controller.stop()
-    return 0
+        if not controller.stop():
+            exit_code = 1
+    return exit_code
 
 
 if __name__ == "__main__":

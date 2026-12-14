@@ -1,7 +1,7 @@
 """Verified loading and execution boundaries for the bundled Framework."""
 
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import importlib
 import importlib.util
 import json
@@ -248,6 +248,31 @@ class FrameworkRuntime:
         for name in ("profile.json", "vts_hotkeys.json"):
             (character / name).write_text("{}", encoding="utf-8")
 
+    @contextmanager
+    def live_voice_input_session(
+        self, *, credential: str, language: str, max_audio_bytes: int,
+    ) -> Iterator[tuple[ModuleType, object]]:
+        """Open the public OpenAI STT factory inside the dedicated audio worker."""
+        if os.environ.get("VOICEMYSTERY_ALLOW_REAL_API") != "1":
+            raise FrameworkRuntimeError("real_api_disabled")
+        if not credential.strip():
+            raise FrameworkRuntimeError("framework_voice_input_authentication_required")
+        # Both live workers require isolation, dotenv suppression and TTS guards OFF.
+        fw = self._safe_call(lambda: self._load_framework(text_worker=True), "framework_import_failed")
+        session = self._safe_call(
+            lambda: fw.create_voice_input_session(
+                project_root=self.fw_root, provider="openai", language=language,
+                private_credential=credential, credential_env={},
+                real_stt_enabled=True, allow_provider_execution=True,
+                allow_provider_sdk_import=True, allow_provider_client_creation=True,
+                allow_real_provider_execution=True, max_audio_bytes=max_audio_bytes,
+            ),
+            "framework_voice_input_failed",
+        )
+        with closing(session):
+            self.verify_loaded_origins()
+            yield fw, session
+
     def create_voice_input_session(
         self, config: "Configuration", *, real: bool = False, project_root: Path | None = None
     ) -> object:
@@ -267,6 +292,13 @@ class FrameworkRuntime:
             ),
             "framework_voice_input_failed",
         )
+
+    def load_framework_for_audio_output(self) -> ModuleType:
+        """Verify FW before enabling TTS gates inside the isolated output worker."""
+        if (os.environ.get("VOICEMYSTERY_ALLOW_REAL_API") != "1"
+                or os.environ.get("VOICEMYSTERY_TTS_WORKER") != "1"):
+            raise FrameworkRuntimeError("real_api_disabled")
+        return self._safe_call(lambda: self._load_framework(text_worker=True), "framework_import_failed")
 
     def create_voice_output_session(
         self, config: "Configuration", *, real: bool = False, project_root: Path | None = None
