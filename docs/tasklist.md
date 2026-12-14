@@ -5,7 +5,7 @@
 VM-0a〜0eおよびVM-1a〜1hはACCEPTED。Phase 0・1・2はCLOSED。VM-2a〜2hはACCEPTED / CLOSED。固定事件・テキスト版はWindowsの実ウィンドウとFakeで通しプレイを確認済み。実API送信は未実施。
 
 ## 運用
-NOT_STARTED / READY / DESIGNED / AUTHORIZED / IMPLEMENTED / implemented-awaiting-review / VERIFIED / ACCEPTED / CLOSED / BLOCKED。依存タスク受入後に着手し、実装・コミット・push・公開は個別承認を得る。独立した小規模タスクはまとめてもよい。P番号は当該Phase完了を表す。Phase 3はCOMPLETED / ACCEPTED / CLOSED。Phase 4はCOMPLETED / ACCEPTED / CLOSED。Phase 5はCOMPLETED / ACCEPTED / CLOSED。Phase 6はREADY / NOT_AUTHORIZED。
+NOT_STARTED / READY / DESIGNED / AUTHORIZED / IMPLEMENTED / implemented-awaiting-review / VERIFIED / ACCEPTED / CLOSED / BLOCKED。依存タスク受入後に着手し、実装・コミット・push・公開は個別承認を得る。独立した小規模タスクはまとめてもよい。P番号は当該Phase完了を表す。Phase 3はCOMPLETED / ACCEPTED / CLOSED。Phase 4はCOMPLETED / ACCEPTED / CLOSED。Phase 5はCOMPLETED / ACCEPTED / CLOSED。Phase 6はCURRENT。
 
 ## Phase 0: 企画・要件定義（準備）
 
@@ -162,8 +162,8 @@ Phase 5完了証跡。v0.2.0の検証ゲートを合格と判定し、Phase 5を
 
 | ID | タスク | 依存 | 完了条件 | 主担当機能要件 | 状態 |
 |---|---|---|---|---|---|
-| VM-6a | 生成プロンプト設計 | P5 | 生成ルール確定 | — | READY / NOT_AUTHORIZED |
-| VM-6b | 構造化シナリオ生成 | 6a | 共通形式で生成 | F039, F040, F041, F042 | NOT_STARTED |
+| VM-6a | 生成プロンプト設計 | P5 | 生成ルール確定 | — | ACCEPTED / CLOSED |
+| VM-6b | 構造化シナリオ生成 | 6a | 共通形式で生成 | F039, F040, F041, F042 | READY / NOT_AUTHORIZED |
 | VM-6c | スキーマ検証 | 6b | 不正構造拒否 | — | NOT_STARTED |
 | VM-6d | 到達可能性検証 | 6c | 必須証拠取得経路確認 | — | NOT_STARTED |
 | VM-6e | 意味的整合性検証 | 6d | 意図しない矛盾検出 | F046 | NOT_STARTED |
@@ -174,6 +174,8 @@ Phase 5完了証跡。v0.2.0の検証ゲートを合格と判定し、Phase 5を
 | VM-6j | ゲーム統合 | 6i | 生成事件プレイ可能 | — | NOT_STARTED |
 | VM-6k | ヒント機能 | 6j | 未開示情報を漏らさない支援 | F028 | NOT_STARTED |
 | VM-6l | 生成シナリオプレイテスト | 6a,6b,6c,6d,6e,6f,6g,6h,6i,6j,6k | 複数事件で解決確認 | — | NOT_STARTED |
+
+VM-6a受入証跡。レビュー・承認済みの生成プロンプト設計と採用契約を [シナリオ生成契約](scenario_generation_contract.md) に反映した。現行の共通スキーマ・素材登録・開示処理と照合し、生成固有制約、責任と情報の境界、検証順、再生成・取消・フォールバック、後続タスクと受入条件を記録した。実装、実API生成、意味検証AIの実行、生成シナリオの実機プレイは未実施。
 
 ## Phase 7: 品質改善・総合検証（v1.0.0）
 
@@ -206,7 +208,7 @@ Phase 5完了証跡。v0.2.0の検証ゲートを合格と判定し、Phase 5を
 | VM-8i | 開発完了記録 | 8h | 全タスク受入・記録完了 | — | NOT_STARTED |
 
 ## 集計
-承認済みタスク51/83、実装済み機能要件0/57。累計タスク数は準備21、v0.1.0 39、v0.2.0 51、v1.0.0 83。要件IDはVM-Fの省略表記。主担当は追跡用の暫定割当で、受入時は横断的に検証する。
+承認済みタスク52/83、実装済み機能要件0/57。累計タスク数は準備21、v0.1.0 39、v0.2.0 51、v1.0.0 83。要件IDはVM-Fの省略表記。主担当は追跡用の暫定割当で、受入時は横断的に検証する。
 
 ## 非機能要件の主な検証担当
 N001: 3d/4j/6i/7d、N002: 2c/2f/7i/8d、N003: 1e/1f/4j、N004: 4i/5k/7g、N005: 4i/5g/7f、N006: 2g/4j/7k、N007: 1d/6j/7k、N008: 8b/8c/8g、N009: 5b/5k/7i、N010: 2f/6h/7g、N011: 4j/5l/7k、N012: 4d/4e/6g/7c/7i。
