@@ -183,6 +183,29 @@ VM-6c受入証跡。生成要求と候補の対応を確認し、元のJSONバ�
 
 VM-6c-OBS-01。`StructurallyValidatedScenarioCandidate` は通常の操作による内部データ変更を防止する。独立レビューでは `dataclasses.replace()` による別候補の構築が可能で、再構築後の `scenario_data()` は共通検証だけを実施し、生成固有制約の再確認までは保証しないことを確認した。VM-6iで生成要求・検証対象・採用対象の同一性を保証する契約を確定し、検証済み候補の型だけを正式採用の根拠にしない。OBS-01に伴う実装修正は今回の受入に含めない。
 
+## Phase 6-M（暫定） FW移行の追加調査
+
+正式なタスク構成は後続承認まで暫定とする。VM-6M-01は既存83タスクの集計外で別枠管理し、正式受入54/83件を維持する。
+
+### VM-6M-01 — ACCEPTED / CLOSED
+
+基点は main の `9a2e64ff3961e9e47968060b324eed51568e35f6`。独立レビューPASS、AC-M01-01〜12は12/12 PASS。Python回帰357/357、C#試験22/22、WPFビルド、静的検証が合格した。SDK生成を伴うテキストスモークと実サービス検証は未実施。実API送信は0件。調査時は既存ソース、vendor、仮想環境、認証設定を保全した。
+
+レビュー証跡は `VM-6M-01-review.zip`（15,528 bytes、4件、SHA-256 `aa3309f523467d0783712542138bd07cdc83693dcf8fc971d78bc01905a742db`）。
+
+FW v6.1.0正式タグのコミットは `a1a32f3d2facefbb5bbc5c35cfe2ca1979cca5b4`。公式配布物 `ai-character-framework_v6.1.0.zip` は2,210,109 bytes、678件。SHA-256 `fba02fc315715a0f94b367d9c6ec7db6a1f41909ebcb2941ec8c19d4ed1a0aaa` は指定値とsidecarに一致し、アーカイブ構成と全件のCRC検査に合格した。Source Version 6.1.0、Text Chat API Version 4.1と公開API構成を確認した。
+
+### FW移行 — BLOCKED / WAITING_FOR_FW_V6.1.1
+
+現行FWはv6.0.0＋VM-5l追加差分を維持する。追加修正の基点は `d5f715fcd7731cf9a52b6f1b1358dd26c4f64bfd`。VM-5lで採用した公開メソッド `VoiceOutputSession.open_artifact()` と `VoiceOutputSession.delete_artifact()` がv6.1.0正式版に未統合で、最新返信・履歴返信の再生に必要な音声成果物の読取と削除を保証できない。FW側のv6.1.1保守開発で解決する。VoiceMystery側で内部API利用、正式配布物の改変、複数FW併用による暫定回避を行わない。
+
+- M01-OBS-01 — P1/R1の過去の正式受入証跡は未確認。今回の同期はP1/R1の受入対象外。
+- M01-OBS-02 — SDK生成を伴うテキストスモークは未実施。
+- M01-OBS-03 — TTS成果物の取得・削除APIは未統合。
+- VM-6c-OBS-01 — 生成要求・検証対象・採用対象の同一性保証をVM-6iで継続管理する。
+
+VM-6M-02以降はNOT_AUTHORIZED。VM-6dはREADY / NOT_AUTHORIZED、VM-6e以降はNOT_STARTED。FW v6.1.1の正式公開後、個別承認を得て固定配布物を検証し、移行設計を再開する。
+
 ## Phase 7: 品質改善・総合検証（v1.0.0）
 
 | ID | タスク | 依存 | 完了条件 | 主担当機能要件 | 状態 |

@@ -28,6 +28,7 @@ ChatGPT Webで設計・レビュー、VS Code/Codexで実装。Windows向け。F
 - Phase 4: v0.1.0受入ゲート合格。実際に遊び、ゲーム性を確認。
 - Phase 5: v0.2.0受入ゲート合格。
 - Phase 6: 生成・検証・再生成・保存・ヒント・統合、複数事件で解決確認。
+- Phase 6-M（暫定）: FW移行。VM-6M-01は独立レビューPASS、ACCEPTED / CLOSED。追加調査は別枠で管理し、正式受入54/83件を維持する。正式なタスク構成は後続承認まで暫定とする。
 - Phase 7: 総合受入・品質指標・オフラインデモ。
 - Phase 8: 通常/デモZIP、ライセンス、クリーン環境、README、承認後GitHub公開・記録。
 
@@ -87,4 +88,6 @@ requirements.mdの15項目に加え、全69要件の受入記録、クリーン�
 候補: E:/work/deverop/develop_app/VoiceMystery、GitHub murayan1982/VoiceMystery。Phase 1は読み取り調査、Phase 2で環境構築。各タスクの設計→承認→Codex実装→レビュー→実機検証（必要時）→受入→承認後コミット・push。
 
 ## 次の作業
-Phase 2の開発環境構築を進行中。各タスクの進捗は tasklist.md を参照。実装・Git操作・外部APIは明示された範囲のみ。
+Phase 6-MのFW移行はBLOCKED / WAITING_FOR_FW_V6.1.1。現行FW v6.0.0＋VM-5l追加差分を維持する。v6.1.0正式版にTTS成果物の読取・削除用公開APIが未統合のため、FW側のv6.1.1保守開発を待つ。正式公開後、個別承認を得て固定配布物を検証し、移行設計を再開する。
+
+VM-6M-02以降はNOT_AUTHORIZED。VM-6dはREADY / NOT_AUTHORIZED、VM-6e以降はNOT_STARTED。詳細は [タスクリスト](tasklist.md) を参照。実装・Git操作・外部APIは明示された範囲のみ。
