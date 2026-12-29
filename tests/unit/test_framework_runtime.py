@@ -54,7 +54,7 @@ class FrameworkRuntimeTests(unittest.TestCase):
 
     def test_fwc_01_default_root(self):
         runtime = FrameworkRuntime(self.app_root)
-        self.assertEqual(runtime.fw_root, self.app_root / "vendor" / "ai-character-framework-6.0.0")
+        self.assertEqual(runtime.fw_root, self.app_root / "vendor" / "ai-character-framework-6.1.1")
         self.assertEqual(
             FrameworkRuntime().app_root, Path(framework_runtime.__file__).resolve().parents[1]
         )

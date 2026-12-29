@@ -39,7 +39,7 @@ C#は検証済み候補の表示を準備し、commit_turnを送る。Pythonがp
 
 - `bridge.config.load_config()` は設定を明示的に読み込み、変更不可の `Configuration` を返す。優先順位は起動元環境、Voice Mysteryルートの `.env`、FWルートの `.env`、安全な既定値の順。両ルートは絶対パスで指定でき、設定ファイルの探索はカレントディレクトリに依存しない。
 - 上位設定に存在する空文字は下位設定から補完しない。空のOpenAIモデルとPythonパスはそれぞれ組み込みの既定値を使う。Pythonの既定パスはアプリルートの `.venv/Scripts/python.exe`。明示した相対Pythonパスはアプリルートを基準に解決する。設定ファイルの欠落は許容する。値のない行や構文不正は安全な設定エラーとし、dotenvの変数展開は無効にする。
-- LLMプロバイダーは `openai`、`gemini`、`xai`。省略時は `openai`、モデル省略時の既定値はOpenAIに限り `gpt-4o-mini`。GeminiとxAIにはモデルを明示する。将来FWの公開factoryへ渡す名前は `openai`、`gemini`、`grok`。FW内部ではGeminiとGrokをそれぞれ `google` と `xai` に正規化する。
+- LLMプロバイダーは `openai`、`gemini`、`xai`。省略時は `openai`、モデル省略・空白時の既定値はOpenAIに限り `gpt-6-luna`。GeminiとxAIにはモデルを明示する。将来FWの公開factoryへ渡す名前は `openai`、`gemini`、`grok`。FW内部ではGeminiとGrokをそれぞれ `google` と `xai` に正規化する。
 - `VOICEMYSTERY_ALLOW_REAL_API` はアプリの実行許可で、既定は `0`。フラグは `0` と `1` を受理する。実TTSの設定上の許可には、アプリの許可に加えて `FRAMEWORK_VOICE_OUTPUT_REAL_TTS` と `FRAMEWORK_VOICE_OUTPUT_ALLOW_PROVIDER_EXECUTION` が両方とも `1` であることが必要。認証情報の有無だけでは実APIは許可されない。
 - 許可リスト内の設定項目のみ解決する。公開診断は設定の有無・取得元・実行許可だけを返し、APIキーや `VOICE_MASTER` の内容は公開しない。秘密設定の参照は信頼できる呼び出し元が個別に行う。設定の読込時にプロセス環境の変更やSDKクライアントの生成は行わない。
 - VM-2fの実行許可は設定上の判定までとする。FWへの設定適用は後続タスクで扱う。STT固有の実行設定はPhase 5で確定する。モデルの利用可否と実API通信は未検証。
@@ -54,8 +54,9 @@ C#は検証済み候補の表示を準備し、commit_turnを送る。Pythonがp
 
 ## FW接続境界と修正後の受入契約（VM-2h）
 
-- `bridge/framework_runtime.py` はアプリルートから `vendor/ai-character-framework-6.0.0/` を解決し、FWを専用の隔離Pythonプロセス内で遅延importする。import前にパッケージ構成・先行解決先・既存モジュールを確認し、import後に正規化した参照元と `framework.__version__ == "6.0.0"` を確認する。対象は `framework`、`config`、`llm`、`registry` とパッケージリソースの `presets`、`characters`。読み込み済みの対象外パスは拒否し、モジュールを入れ替えない。未使用の遅延モジュールは解決先のみ検査する。
+- `bridge/framework_runtime.py` はアプリルートから `vendor/ai-character-framework-6.1.1/` を解決し、FWを専用の隔離Pythonプロセス内で遅延importする。import前にパッケージ構成・先行解決先・既存モジュールを確認し、import後に正規化した参照元と `framework.__version__ == "6.1.1"` を確認する。対象は `framework`、`config`、`llm`、`registry` とパッケージリソースの `presets`、`characters`。読み込み済みの対象外パスは拒否し、モジュールを入れ替えない。未使用の遅延モジュールは解決先のみ検査する。
 - 設定はVM-2fの優先順位と空文字を維持する。公開引数を優先し、必要な環境変数は許可リストで子プロセスに渡す。子プロセスは実認証情報を継承せず、`PYTHON_DOTENV_DISABLED=1` とPythonの `-I -B` を使用する。スモークは実 `.env` を含む対象外のファイルアクセスも監視し、dotenvの探索・再補完を許可しない。親プロセスの設定は変更しない。
 - アプリの実APIガードOFF時は実LLM・STT・TTSをFW factoryの前で拒否する。アプリの許可がONでも、このオフライン境界から実処理へ接続しない。STT/TTSモック安全経路では公開引数とFW環境の実行ガードを無効にする。テスト用FakeはFW接続から独立し、実ゲーム用アダプターは後続タスクで扱う。
+- 現行のText Chat API 4.1は `create_text_chat_session(preset=None, character_name=None, provider=None, model=None, *, project_root=None, max_output_tokens=None, response_mode="character")` を公開する。公開rawは無効で送信前に拒否される。明示モデルは旧IDも含め保持し、TTSはFW既定の `eleven_turbo_v2_5` を使う。
 - 当初のFWC-19は実テキストセッションの生成・終了を要求していたが、FW v6.0.0の `create_text_chat_session` は生成時にSDKクライアントを作るため、SDK生成禁止と両立しなかった。修正後FWC-19は、配置済み実FWのルート公開factory、引数、セッションメソッド、SDK生成経路の確認と、factory呼び出し前の実行拒否を対象とする。Realtimeのモックはテキストfactoryの代替証拠に含めない。
 - テキストfactory呼び出し、実セッション生成・終了・応答生成は `NOT_RUN / DEFERRED_TO_VM-3g`。VM-3gでは、SDKクライアント生成の許可と実API通信の許可を区別して検証契約を定める。FWC-22の実終了確認はSTT/TTSセッションを対象にする。正式v6.0.0 ZIPとの同一性は `NOT_VERIFIED`。

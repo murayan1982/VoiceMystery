@@ -21,10 +21,10 @@ from bridge.framework_runtime import FrameworkRuntime
 from bridge.provider_contract import Mp3Audio, ProviderResult, ResultStatus, TTSRequest
 from bridge.voice_audio import MAX_MP3_BYTES
 
-# Runtime files introduced by the reviewed FW revision d5f715fcd773.
+# LF-normalized runtime files from the official FW v6.1.1 release.
 _PINNED_FILES = {
-    "framework/audio/_provider_adapter.py": "6020b345dee42eac59925da03d0900a25b7de8e371b98211f3ea21ed25f9e63a",
-    "framework/audio/voice_output.py": "df0db6ea33cdc99f4684228c1545b1d6f2345b5c4666d8759e4757cf82afae44",
+    "framework/audio/_provider_adapter.py": "87a2577dab5912e2846c7882a60a66e57bb7668b4b6583282b336827e7b72052",
+    "framework/audio/voice_output.py": "ece2e6ba9142cdbb0679795df9c59e7a8e43c13f660bf93e4a7e8b725ecd8578",
 }
 _TIMEOUT_SECONDS = 35
 _MAX_TEXT_BYTES = 5008 * 4

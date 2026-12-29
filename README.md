@@ -17,7 +17,7 @@ Voice Mysteryは、Windows向けのAI音声対話型推理アドベンチャー�
 
 C# / WPFが画面と音声操作を担当し、Pythonがゲーム状態、シナリオ検証、AI連携を担当する構成です。両者はUTF-8のJSON Linesで通信します。
 
-AI連携にはAI Character Framework v6.0.0の公開APIを利用する予定です。FW本体はこのリポジトリのGit管理対象外とし、別途導入します。
+AI連携にはAI Character Framework v6.1.1の公開APIを利用します。正式配布物を `vendor/ai-character-framework-6.1.1/` に展開してください。FW本体はGit管理対象外です。OpenAIのモデル未指定・空白時は `gpt-6-luna`、明示指定時は指定値を使います。TTSはFW既定の `eleven_turbo_v2_5` を使います。
 
 ## 開発ロードマップ
 

@@ -119,7 +119,7 @@ class ConfigurationTests(unittest.TestCase):
                     {"source": source, "has_value": False},
                 )
         self.write_env(self.app, "VOICEMYSTERY_MODEL=app-model\n")
-        self.assertEqual(self.load({"VOICEMYSTERY_MODEL": ""}).model, "gpt-4o-mini")
+        self.assertEqual(self.load({"VOICEMYSTERY_MODEL": ""}).model, "gpt-6-luna")
 
     def test_cfg_06_fake_configuration_without_keys(self):
         config = self.load({"VOICEMYSTERY_PROVIDER": "gemini", "VOICEMYSTERY_MODEL": "fixture-model"})
@@ -144,7 +144,11 @@ class ConfigurationTests(unittest.TestCase):
                     self.load({"VOICEMYSTERY_PROVIDER": provider})
 
     def test_cfg_10_openai_default_model(self):
-        self.assertEqual(self.load({"VOICEMYSTERY_PROVIDER": "openai"}).model, "gpt-4o-mini")
+        self.assertEqual(self.load({"VOICEMYSTERY_PROVIDER": "openai"}).model, "gpt-6-luna")
+        self.assertEqual(self.load({"VOICEMYSTERY_MODEL": "  "}).model, "gpt-6-luna")
+        for model in ("gpt-4o-mini", "gpt-6-luna"):
+            with self.subTest(model=model):
+                self.assertEqual(self.load({"VOICEMYSTERY_MODEL": model}).model, model)
 
     def test_cfg_11_other_providers_require_model(self):
         for provider in ("gemini", "xai"):

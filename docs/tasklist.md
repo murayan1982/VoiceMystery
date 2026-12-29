@@ -183,9 +183,9 @@ VM-6c受入証跡。生成要求と候補の対応を確認し、元のJSONバ�
 
 VM-6c-OBS-01。`StructurallyValidatedScenarioCandidate` は通常の操作による内部データ変更を防止する。独立レビューでは `dataclasses.replace()` による別候補の構築が可能で、再構築後の `scenario_data()` は共通検証だけを実施し、生成固有制約の再確認までは保証しないことを確認した。VM-6iで生成要求・検証対象・採用対象の同一性を保証する契約を確定し、検証済み候補の型だけを正式採用の根拠にしない。OBS-01に伴う実装修正は今回の受入に含めない。
 
-## Phase 6-M（暫定） FW移行の追加調査
+## Phase 6-M — FW v6.1.1移行（COMPLETED / ACCEPTED / CLOSED）
 
-正式なタスク構成は後続承認まで暫定とする。VM-6M-01は既存83タスクの集計外で別枠管理し、正式受入54/83件を維持する。
+VM-6M-01〜04は既存83タスクの集計外で別枠管理し、正式受入54/83件（65.1%）を維持する。移行条件は7/8 PASS、承認済み延期1件。
 
 ### VM-6M-01 — ACCEPTED / CLOSED
 
@@ -195,16 +195,32 @@ VM-6c-OBS-01。`StructurallyValidatedScenarioCandidate` は通常の操作によ
 
 FW v6.1.0正式タグのコミットは `a1a32f3d2facefbb5bbc5c35cfe2ca1979cca5b4`。公式配布物 `ai-character-framework_v6.1.0.zip` は2,210,109 bytes、678件。SHA-256 `fba02fc315715a0f94b367d9c6ec7db6a1f41909ebcb2941ec8c19d4ed1a0aaa` は指定値とsidecarに一致し、アーカイブ構成と全件のCRC検査に合格した。Source Version 6.1.0、Text Chat API Version 4.1と公開API構成を確認した。
 
-### FW移行 — BLOCKED / WAITING_FOR_FW_V6.1.1
+### VM-6M-01時点の移行待機記録（解消済み） — BLOCKED / WAITING_FOR_FW_V6.1.1
 
-現行FWはv6.0.0＋VM-5l追加差分を維持する。追加修正の基点は `d5f715fcd7731cf9a52b6f1b1358dd26c4f64bfd`。VM-5lで採用した公開メソッド `VoiceOutputSession.open_artifact()` と `VoiceOutputSession.delete_artifact()` がv6.1.0正式版に未統合で、最新返信・履歴返信の再生に必要な音声成果物の読取と削除を保証できない。FW側のv6.1.1保守開発で解決する。VoiceMystery側で内部API利用、正式配布物の改変、複数FW併用による暫定回避を行わない。
+当時はFW v6.0.0＋VM-5l追加差分を維持した。追加修正の基点は `d5f715fcd7731cf9a52b6f1b1358dd26c4f64bfd`。VM-5lで採用した公開メソッド `VoiceOutputSession.open_artifact()` と `VoiceOutputSession.delete_artifact()` がv6.1.0正式版に未統合で、最新返信・履歴返信の再生に必要な音声成果物の読取と削除を保証できない。FW側のv6.1.1保守開発での解決を待った。VoiceMystery側で内部API利用、正式配布物の改変、複数FW併用による暫定回避を行わない。
 
 - M01-OBS-01 — P1/R1の過去の正式受入証跡は未確認。今回の同期はP1/R1の受入対象外。
 - M01-OBS-02 — SDK生成を伴うテキストスモークは未実施。
-- M01-OBS-03 — TTS成果物の取得・削除APIは未統合。
+- M01-OBS-03 — 当時はTTS成果物の取得・削除APIが未統合。正式版とアプリ統合試験で解消済み。
 - VM-6c-OBS-01 — 生成要求・検証対象・採用対象の同一性保証をVM-6iで継続管理する。
 
-VM-6M-02以降はNOT_AUTHORIZED。VM-6dはREADY / NOT_AUTHORIZED、VM-6e以降はNOT_STARTED。FW v6.1.1の正式公開後、個別承認を得て固定配布物を検証し、移行設計を再開する。
+### VM-6M-02 — ACCEPTED / CLOSED
+
+独立レビュー8/8 PASS、修正要求0件。公式FW v6.1.1のタグ解決先は `c50e2a469c27209cfecae1d338bd342820284df2`。Windowsで `ai-character-framework_v6.1.1.zip`（2,238,941 bytes、684ファイル、SHA-256 `7016c1b3aea1a63e7173725b49e7334370f68a32cd6da481ebe8ef40a16456d9`）の実体を照合した。固定配布物、旧vendor、公開版、API、固定ハッシュ、モデル、依存関係と保全条件を確認し、移行設計を確定した。根拠は `VM-6M-02-investigation-report.md` とFWの受入済み検証結果。
+
+### VM-6M-03 — ACCEPTED / CLOSED
+
+独立実装レビューPASS、重大指摘・修正要求各0件。ユーザーが延期1件を含め正式受入した。AC-M03-01〜06、08はPASS。AC-M03-07はNOT_RUN / DEFERRED。Phase 7で実機試験計画を決定し、VM-7fでFake通常UIの最新・履歴返信の再生と停止、テキスト継続、状態・履歴保持、一時音声回収を確認する。VM-7kの総合受入で実施結果を確認する。
+
+WindowsでPython 360/360（既存357＋新規3、失敗・エラー・SKIP各0件）、C# 22/22、WPFビルド、静的検証が合格した。実FW＋Fake SDKのIPC試験で成果物の読取・削除、サイズ境界、失敗、取消・時間切れ・遅延結果の排除と状態保全を確認した。実UI、実サービス動作、実モデルの品質・音質、SDK-onlyスモークはNOT_RUN。実SDK生成・実API送信各0件。
+
+`VM-6M-03-implementation-report.md` に新規 `vendor/ai-character-framework-6.1.1/` の公式684件との一致、隔離候補と適用先の一致を記録した。独立差分レビューで14/14 Git blob一致。公式FWを無改変で採用し、旧vendorを保全した。Source 6.1.1、Text Chat API 4.1、公開127名、公開raw無効、`LATEST_PUBLISHED_RELEASE=6.1.0` は正式配布物の既知仕様。
+
+OpenAIの未指定・空白時は `gpt-6-luna`、明示指定は旧IDも保持する。現行設定の旧モデル指定は維持し、実モデルの切替は別途運用判断とする。TTSはFW既定の `eleven_turbo_v2_5` をFake SDKで確認した。依存関係・venv・実設定の変更は0件。
+
+### VM-6M-04 — ACCEPTED / CLOSED
+
+受入記録を同期し、Phase 6-Mを閉じる。M01-OBS-01（P1/R1の正式受入証跡未確認）、M01-OBS-02（SDK生成スモーク未実施）、VM-6c-OBS-01（生成候補の同一性保証、VM-6i）を継続管理する。VM-6dはREADY / NOT_AUTHORIZED、VM-6e以降はNOT_STARTED。
 
 ## Phase 7: 品質改善・総合検証（v1.0.0）
 

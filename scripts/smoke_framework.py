@@ -114,12 +114,14 @@ def _check_text_contract(fw, runtime, off, on):
     factory = fw.create_text_chat_session
     _require(callable(factory) and "create_text_chat_session" in fw.__all__)
     parameters = inspect.signature(factory).parameters
-    expected = ("preset", "character_name", "provider", "model", "project_root")
+    expected = ("preset", "character_name", "provider", "model", "project_root", "max_output_tokens", "response_mode")
     _require(tuple(parameters) == expected)
-    for name in expected[:-1]:
+    for name in expected[:4]:
         _require(parameters[name].kind is inspect.Parameter.POSITIONAL_OR_KEYWORD)
-    _require(parameters["project_root"].kind is inspect.Parameter.KEYWORD_ONLY)
-    _require(all(parameters[name].default is None for name in expected))
+    for name in expected[4:]:
+        _require(parameters[name].kind is inspect.Parameter.KEYWORD_ONLY)
+    _require(all(parameters[name].default is None for name in expected[:-1]))
+    _require(parameters["response_mode"].default == "character")
 
     methods = {
         "ask_result": ("self", "message"),
@@ -216,6 +218,10 @@ def _worker(root: Path) -> int:
 
         stage = "import"
         fw = runtime.load_framework()
+        from framework.version import LATEST_PUBLISHED_RELEASE, TEXT_CHAT_API_VERSION
+
+        _require(TEXT_CHAT_API_VERSION == "4.1" and LATEST_PUBLISHED_RELEASE == "6.1.0")
+        _require(len(fw.__all__) == len(set(fw.__all__)) == 127)
         stage = "text_contract"
         arguments, methods = _check_text_contract(fw, runtime, off, on)
 
@@ -241,6 +247,7 @@ def _worker(root: Path) -> int:
 
     print(json.dumps({
         "version": fw.__version__,
+        "text_chat_api_version": TEXT_CHAT_API_VERSION,
         "framework_origin": str(Path(fw.__file__).resolve()),
         "loaded_fw_packages": origins,
         "text_arguments": arguments,

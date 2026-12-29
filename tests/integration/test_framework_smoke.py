@@ -38,12 +38,13 @@ class FrameworkSmokeTests(unittest.TestCase):
         self.assertEqual(self.report["loaded_fw_packages"], ["config", "framework", "llm"])
 
     def test_fwc_07_real_fw_version(self):
-        self.assertEqual(self.report["version"], "6.0.0")
+        self.assertEqual(self.report["version"], "6.1.1")
+        self.assertEqual(self.report["text_chat_api_version"], "4.1")
 
     def test_fwc_19_corrected_public_text_contract_and_no_factory_calls(self):
         self.assertEqual(
             self.report["text_arguments"],
-            ["preset", "character_name", "provider", "model", "project_root"],
+            ["preset", "character_name", "provider", "model", "project_root", "max_output_tokens", "response_mode"],
         )
         self.assertEqual(
             self.report["text_methods"],

@@ -12,7 +12,7 @@ from dotenv.parser import parse_stream
 __all__ = ["Configuration", "ConfigurationError", "SettingDiagnostic", "load_config"]
 
 _APP_ROOT = Path(__file__).resolve().parent.parent
-_FW_PATH = Path("vendor") / "ai-character-framework-6.0.0"
+_FW_PATH = Path("vendor") / "ai-character-framework-6.1.1"
 _DEFAULT_PYTHON = Path(".venv") / "Scripts" / "python.exe"
 _FRAMEWORK_PROVIDERS = {"openai": "openai", "gemini": "gemini", "xai": "grok"}
 _SECRET_KEYS = (
@@ -166,7 +166,7 @@ def load_config(
     if not model.strip():
         if provider != "openai":
             raise ConfigurationError("VOICEMYSTERY_MODEL is required for gemini and xai.")
-        model = "gpt-4o-mini"
+        model = "gpt-6-luna"
 
     python_executable = app_path / Path(values["VOICEMYSTERY_PYTHON"] or _DEFAULT_PYTHON)
     if not python_executable.is_absolute():
