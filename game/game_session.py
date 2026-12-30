@@ -1,20 +1,26 @@
 """Own one in-memory game session and project its public state."""
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field, replace
 from hashlib import sha256
 import json
 from pathlib import Path
+from threading import Event, Lock
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal
 from unicodedata import normalize
 from uuid import uuid4
 
+from bridge.provider_contract import LLMProvider
 from game.clue_state import ClueState, register_clues
 from game.disclosure_rules import select_disclosure_candidates
 from game.investigation_context import PreparedInvestigation, finalize_reply_text, project_investigation_evidence
+from game.scenario_generation import ScenarioGenerationError, ScenarioGenerationRequest
+from game.scenario_generation_pipeline import FallbackOutcome
+from game.scenario_store import AdoptedScenario, ScenarioStore
 from game.scenario_schema import DEDUCTION_FIELDS, JsonValue
-from game.scenario_validation import load_validated_scenario
+from game.scenario_validation import load_validated_scenario, parse_validated_scenario
 
 if TYPE_CHECKING:
     from bridge.text_conversation import TextConversation
@@ -27,6 +33,8 @@ type _FrozenObject = Mapping[str, Any]
 type _FrozenValue = str | int | bool | _FrozenObject | tuple[_FrozenValue, ...]
 
 _MESSAGES = {
+    "invalid_scenario_start": "The scenario cannot be started.",
+    "fallback_notification_failed": "The fallback notification could not be delivered.",
     "invalid_request": "The history cursor is invalid.",
     "session_mismatch": "The game session is not active.",
     "state_conflict": "The expected game state version does not match.",
@@ -221,15 +229,143 @@ def _ending_details(session: _Session, result: _DeductionResult) -> dict[str, Js
 class GameSessionManager:
     """Manage a single active session for a caller that serializes operations."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, store: ScenarioStore | None = None) -> None:
+        if store is not None and type(store) is not ScenarioStore:
+            raise TypeError("Expected a trusted ScenarioStore.")
+        self._store = store if store is not None else ScenarioStore()
         self._session: _Session | None = None
+        self._start_lock = Lock()
+        self._pending_start: Event | None = None
+        self._generation_ids: set[str] = set()
 
     def new_game(self, path: Path) -> dict[str, JsonValue]:
-        """Adopt a new session only after validation and preparation succeed."""
-        session = _prepare_session(load_validated_scenario(path))
-        snapshot = _public_state(session)
-        self._session = session
+        """Keep the trusted local file entry point limited to fixed scenarios."""
+        with self._starting(None) as token:
+            data = load_validated_scenario(path)
+            if data["metadata"]["source"] != "fixed":
+                raise GameSessionError("invalid_scenario_start")
+            session = _prepare_session(data)
+            snapshot = _public_state(session)
+            self._commit_start(token, session)
+            return snapshot
+
+    def _supersede_start(self) -> None:
+        if self._pending_start is not None:
+            self._pending_start.set()
+            self._pending_start = None
+
+    @contextmanager
+    def _starting(self, cancelled: Event | None, request_id: str | None = None) -> Iterator[Event]:
+        token = cancelled if cancelled is not None else Event()
+        with self._start_lock:
+            if token.is_set():
+                raise ScenarioGenerationError("cancelled")
+            if request_id is not None:
+                if request_id in self._generation_ids:
+                    raise GameSessionError("request_conflict")
+                self._generation_ids.add(request_id)
+            self._supersede_start()
+            self._pending_start = token
+        try:
+            yield token
+        finally:
+            with self._start_lock:
+                if self._pending_start is token:
+                    self._pending_start = None
+
+    def _check_start(self, token: Event) -> None:
+        if self._pending_start is not token or token.is_set():
+            raise ScenarioGenerationError("cancelled")
+
+    def new_generated_game(
+        self,
+        request_id: str,
+        conditions: Mapping[str, str] | None,
+        open_provider: Callable[[], AbstractContextManager[LLMProvider]],
+        notify_fallback: Callable[[str, str], bool | None],
+        *,
+        cancelled: Event | None = None,
+    ) -> dict[str, JsonValue]:
+        """Generate and adopt internally. Only the public briefing leaves this method."""
+        inputs = ScenarioGenerationRequest(request_id, "CASE-002", conditions)
+        with self._starting(cancelled, inputs.request_id) as token:
+            outcome = self._store.generate_and_adopt(
+                inputs.request_id, inputs.conditions, open_provider, cancelled=token,
+            )
+            return self._start_adopted(outcome, token, parent_id=inputs.request_id, notify=notify_fallback)
+
+    def load_generated_game(
+        self, case_id: str, *, cancelled: Event | None = None,
+    ) -> dict[str, JsonValue]:
+        """Start a saved case only after the store has verified the persisted pair."""
+        with self._starting(cancelled) as token:
+            outcome = self._store.load_adopted(case_id)
+            return self._start_adopted(outcome, token, case_id=case_id)
+
+    def _start_adopted(
+        self,
+        outcome: AdoptedScenario | FallbackOutcome,
+        token: Event,
+        *,
+        parent_id: str | None = None,
+        case_id: str | None = None,
+        notify: Callable[[str, str], bool | None] | None = None,
+    ) -> dict[str, JsonValue]:
+        with self._start_lock:
+            self._check_start(token)
+        try:
+            if parent_id is not None and outcome.parent_request_id != parent_id:
+                raise ValueError
+            if type(outcome) is AdoptedScenario:
+                if (case_id is not None and outcome.case_id != case_id
+                        or outcome.parent_request_id == outcome.trial_request_id
+                        or sha256(outcome.raw_json).hexdigest() != outcome.sha256):
+                    raise ValueError
+                source = "generated"
+            elif type(outcome) is FallbackOutcome and parent_id is not None and outcome.case_id == "CASE-001":
+                source = "fixed"
+            else:
+                raise ValueError
+            if type(outcome.raw_json) is not bytes:
+                raise ValueError
+            data = parse_validated_scenario(outcome.raw_json)
+            if data["metadata"]["id"] != outcome.case_id or data["metadata"]["source"] != source:
+                raise ValueError
+            session = _prepare_session(data)
+            snapshot = _public_state(session)
+        except Exception:
+            raise GameSessionError("invalid_scenario_start") from None
+
+        if isinstance(outcome, FallbackOutcome):
+            with self._start_lock:
+                self._check_start(token)
+            try:
+                if notify is None or notify(outcome.notification_code, outcome.notification_text) is False:
+                    raise ValueError
+            except Exception:
+                raise GameSessionError("fallback_notification_failed") from None
+
+        self._commit_start(token, session)
         return snapshot
+
+    def _commit_start(self, token: Event, session: _Session) -> None:
+        with self._start_lock:
+            self._check_start(token)
+            self._session = session
+            self._pending_start = None
+
+    def _commit_update(self, current: _Session, updated: _Session | None) -> None:
+        """Publish only from the exact snapshot used to prepare the change.
+
+        Pending proposals can change without a version increment. Keep the
+        identity check and assignment together, outside projection and I/O.
+        """
+        with self._start_lock:
+            if self._require_session(current.session_id) is not current:
+                raise GameSessionError("state_conflict")
+            if updated is None:
+                self._supersede_start()
+            self._session = updated
 
     def start_investigation(self, session_id: str, expected_state_version: int) -> dict[str, JsonValue]:
         """Advance a briefing once and make the initial clues public."""
@@ -272,13 +408,13 @@ class GameSessionManager:
         session = replace(current, phase="EVALUATING", state_version=current.state_version + 1,
                           pending_deduction=(proposal_id, tuple(interpreted[field] for field in DEDUCTION_FIELDS)))
         snapshot = _public_state(session)
-        self._session = session
+        self._commit_update(current, session)
         return {"state": snapshot, "proposal_id": proposal_id, "interpretation": labels}
 
     def cancel_deduction(self, session_id: str, expected_state_version: int, proposal_id: str) -> dict:
         current = self._require_transition(session_id, expected_state_version, ("EVALUATING",))
         self._require_deduction(current, proposal_id)
-        return self._change_phase(replace(current, pending_deduction=None), "DEDUCTION")
+        return self._change_phase(current, "DEDUCTION", clear_deduction=True)
 
     def commit_deduction(
         self, session_id: str, expected_state_version: int, proposal_id: str, request_id: str,
@@ -302,7 +438,7 @@ class GameSessionManager:
                           pending_deduction=None, deduction_result=result)
         payload = {"state": _public_state(session), "score": result.score, "ending": _ending_details(session, result)}
         commit = _CommittedProposal(request_id, proposal_id, expected_state_version, json.dumps(payload))
-        self._session = replace(session, last_deduction_commit=commit)
+        self._commit_update(current, replace(session, last_deduction_commit=commit))
         return payload
 
     @staticmethod
@@ -312,10 +448,13 @@ class GameSessionManager:
             raise GameSessionError("proposal_mismatch")
         return pending[1]
 
-    def _change_phase(self, current: _Session, phase: _Phase) -> dict[str, JsonValue]:
-        session = replace(current, phase=phase, state_version=current.state_version + 1)
+    def _change_phase(
+        self, current: _Session, phase: _Phase, *, clear_deduction: bool = False,
+    ) -> dict[str, JsonValue]:
+        session = replace(current, phase=phase, state_version=current.state_version + 1,
+                          pending_deduction=None if clear_deduction else current.pending_deduction)
         snapshot = _public_state(session)
-        self._session = session
+        self._commit_update(current, session)
         return snapshot
 
     def get_state(self, session_id: str) -> dict[str, JsonValue]:
@@ -383,7 +522,7 @@ class GameSessionManager:
             psychology=current.psychology.after_question(question, None),
         )
         snapshot = _public_state(session)
-        self._session = session
+        self._commit_update(current, session)
         return snapshot, reply
 
     def prepare_investigation(
@@ -447,7 +586,7 @@ class GameSessionManager:
         current = self._require_transition(prepared.session_id, prepared.base_state_version, ("INVESTIGATING",))
         self._require_no_pending(current)
         pending = _PendingTurn(str(uuid4()), prepared)
-        self._session = replace(current, pending_turn=pending)
+        self._commit_update(current, replace(current, pending_turn=pending))
         return pending.proposal_id
 
     def commit_turn(
@@ -475,13 +614,13 @@ class GameSessionManager:
         )
         payload = {"state": _public_state(session), "reply_text": prepared.reply_text}
         committed = _CommittedProposal(request_id, proposal_id, expected_state_version, json.dumps(payload))
-        self._session = replace(session, last_commit=committed)
+        self._commit_update(current, replace(session, last_commit=committed))
         return payload
 
     def cancel_turn(self, session_id: str, expected_state_version: int, proposal_id: str) -> None:
         current = self._require_transition(session_id, expected_state_version, ("INVESTIGATING",))
         self._require_proposal(current, proposal_id)
-        self._session = replace(current, pending_turn=None)
+        self._commit_update(current, replace(current, pending_turn=None))
 
     def reject_committed_request_reuse(self, request_id: str) -> None:
         """Reserve the active session's commit request IDs for their original operations."""
@@ -511,7 +650,7 @@ class GameSessionManager:
         )
         session = replace(current, phase="CLOSED", state_version=current.state_version + 1)
         snapshot = _public_state(session)
-        self._session = None
+        self._commit_update(current, None)
         return snapshot
 
     def _require_session(self, session_id: str) -> _Session:
