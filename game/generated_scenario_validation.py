@@ -7,6 +7,9 @@ from typing import Any
 from game.scenario_generation import (
     ScenarioGenerationRequest, UnvalidatedScenarioCandidate, ValidationCategory,
 )
+from game.scenario_reachability import (
+    ReachabilityRoute, ScenarioReachabilityError, find_required_clue_route,
+)
 from game.scenario_schema import DEDUCTION_FIELDS, JsonValue, ScenarioSchemaError
 from game.scenario_validation import ScenarioValidationError, parse_validated_scenario
 
@@ -19,7 +22,10 @@ _REFERENCE_CODES = frozenset({
     "invalid_evidence", "case_id_mismatch", "invalid_generated_source", "invalid_generated_world",
     "invalid_generated_characters", "invalid_initial_clues", "generation_condition_mismatch",
 })
-_REACHABILITY_CODES = frozenset({"unreachable_cycle", "unreachable_required_clue"})
+_REACHABILITY_CODES = frozenset({
+    "unreachable_cycle", "unreachable_required_clue",
+    "single_intent_route_required", "unreachable_required_clue_turn_limit",
+})
 
 
 class GeneratedScenarioValidationError(ValueError):
@@ -41,6 +47,20 @@ class StructurallyValidatedScenarioCandidate:
 
     def scenario_data(self) -> dict[str, JsonValue]:
         """Return an independent, validated structure reconstructed from the source."""
+        return _parse(self.raw_json)
+
+
+@dataclass(frozen=True, slots=True)
+class ReachabilityValidatedScenarioCandidate:
+    """Internal route evidence, without authority to adopt a scenario."""
+
+    request_id: str = field(repr=False)
+    case_id: str
+    raw_json: bytes = field(repr=False)
+    route: ReachabilityRoute = field(repr=False)
+
+    def scenario_data(self) -> dict[str, JsonValue]:
+        """Reconstruct independent data without certifying reachability."""
         return _parse(self.raw_json)
 
 
@@ -128,3 +148,22 @@ def validate_generated_scenario(
     _validate_generated_constraints(scenario, request.case_id)
     _validate_conditions(scenario, request.conditions)
     return StructurallyValidatedScenarioCandidate(request.request_id, request.case_id, candidate.raw_json)
+
+
+def validate_generated_reachability(
+    request: ScenarioGenerationRequest,
+    candidate: UnvalidatedScenarioCandidate,
+) -> ReachabilityValidatedScenarioCandidate:
+    """Validate the original candidate before searching for a single-intent route."""
+    try:
+        validated = validate_generated_scenario(request, candidate)
+        route = find_required_clue_route(validated.scenario_data())
+        return ReachabilityValidatedScenarioCandidate(
+            validated.request_id, validated.case_id, validated.raw_json, route,
+        )
+    except GeneratedScenarioValidationError:
+        raise
+    except ScenarioReachabilityError as error:
+        raise _failure(error.code) from None
+    except Exception:
+        raise _failure("validation_unavailable") from None

@@ -28,7 +28,7 @@ ChatGPT Webで設計・レビュー、VS Code/Codexで実装。Windows向け。F
 - Phase 4: v0.1.0受入ゲート合格。実際に遊び、ゲーム性を確認。
 - Phase 5: v0.2.0受入ゲート合格。
 - Phase 6: 生成・検証・再生成・保存・ヒント・統合、複数事件で解決確認。
-- Phase 6-M（COMPLETED / ACCEPTED / CLOSED）: FW v6.1.1移行。VM-6M-01〜04は別枠で管理し、正式受入54/83件（65.1%）を維持する。移行条件は7/8 PASS、AC-M03-07は承認済みの延期1件。
+- Phase 6-M（COMPLETED / ACCEPTED / CLOSED）: FW v6.1.1移行。VM-6M-01〜04は別枠で管理し、移行完了時の正式受入は54/83件（65.1%）だった。移行条件は7/8 PASS、AC-M03-07は承認済みの延期1件。
 - Phase 7: 総合受入・品質指標・オフラインデモ。
 - Phase 8: 通常/デモZIP、ライセンス、クリーン環境、README、承認後GitHub公開・記録。
 
@@ -90,4 +90,4 @@ requirements.mdの15項目に加え、全69要件の受入記録、クリーン�
 ## 次の作業
 FW v6.1.0で未統合だったTTS成果物の読取・削除APIは、FW v6.1.1正式版とアプリ統合試験で確認した。移行待ちは解消し、現行FWはv6.1.1に固定する。
 
-次はVM-6dの到達可能性検証（READY / NOT_AUTHORIZED）。VM-6e以降はNOT_STARTED。AC-M03-07はNOT_RUN / DEFERREDとし、VM-7fで通常UIのFake実機スモークを実施し、VM-7kで結果を確認する。詳細は [タスクリスト](tasklist.md) を参照。実装・Git操作・外部APIは明示された範囲のみ。
+VM-6dの実ターン到達可能性検証はCOMPLETED / ACCEPTED / CLOSED。正式受入は55/83件（66.3%）。次はVM-6eの意味的整合性検証（READY / NOT_AUTHORIZED）。VM-6f以降はNOT_STARTED。AC-M03-07はNOT_RUN / DEFERREDとし、VM-7fで通常UIのFake実機スモークを実施し、VM-7kで結果を確認する。詳細は [タスクリスト](tasklist.md) を参照。実装・Git操作・外部APIは明示された範囲のみ。
