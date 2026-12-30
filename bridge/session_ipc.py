@@ -4,6 +4,8 @@ import base64
 from dataclasses import dataclass, field
 import json
 import os
+import re
+from contextlib import nullcontext
 from pathlib import Path
 from queue import Full, Queue
 import sys
@@ -15,6 +17,7 @@ if __package__ in (None, ""):
 
 from game.game_session import GameSessionError, GameSessionManager
 from game.investigation_context import PreparedInvestigation, finalize_reply_text
+from game.scenario_generation import ScenarioGenerationError, ScenarioGenerationRequest
 from game.scenario_schema import ScenarioSchemaError
 from game.scenario_validation import ScenarioValidationError
 from bridge.config import ConfigurationError, load_config
@@ -35,7 +38,10 @@ _AUDIO_SHUTDOWN_TIMEOUT_SECONDS = 1.5
 _SCENARIO = _ROOT / "scenarios" / "fixed" / "case_001.json"
 _VERSION = 1
 _KEYS = {"protocol_version", "request_id", "session_id", "expected_state_version", "command", "payload"}
-_COMMANDS = {"new_game", "start_investigation", "investigate", "commit_turn", "cancel_turn",
+_STARTS = {"new_generated_game", "load_generated_game"}
+_START_CONTROLS = {"cancel_game_start", "acknowledge_fallback"}
+_NOTICE_TIMEOUT = 30
+_COMMANDS = _STARTS | _START_CONTROLS | {"get_hint", "new_game", "start_investigation", "investigate", "commit_turn", "cancel_turn",
              "get_state", "get_history", "start_deduction", "return_to_investigation", "close_game", "shutdown",
              "evaluate_deduction", "cancel_deduction", "commit_deduction", "cancel_generation", "transcribe", "synthesize",
              "voice_status"}
@@ -82,12 +88,63 @@ class _Generation:
     audio: object | None = None
     turn: int | None = None
 
-    def check_cancelled(self):
-        if self.cancelled.is_set():
-            raise GameSessionError("cancelled")
+
+@dataclass(slots=True)
+class _Start:
+    request_id: str
+    cancelled: Event = field(default_factory=Event)
+    answered: Event = field(default_factory=Event)
+    awaiting_notice: bool = False
+    displayed: bool = False
+
+    def notify(self, events, code, text):
+        # Only the controller writes to stdout. Wait outside the session lock.
+        events.put(("notice", (self, code, text)))
+        return self.answered.wait(_NOTICE_TIMEOUT) and self.displayed and not self.cancelled.is_set()
+
+    def cancel(self):
+        self.cancelled.set()
+        self.answered.set()
+
+
+def _valid_start(command, request_id, payload):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", request_id):
+        return False
+    if command == "new_generated_game":
+        conditions = payload.get("conditions")
+        if payload.keys() != {"conditions"} or not isinstance(conditions, _JSONObject) or conditions.duplicates:
+            return False
+        try:
+            ScenarioGenerationRequest(request_id, "CASE-002", conditions)
+        except ScenarioGenerationError:
+            return False
+        return True
+    if command == "load_generated_game":
+        case_id = payload.get("case_id")
+        return (payload.keys() == {"case_id"} and isinstance(case_id, str)
+                and re.fullmatch(r"CASE-[0-9]{3}", case_id) and case_id >= "CASE-002")
+    keys = {"target_request_id"}
+    if command == "acknowledge_fallback":
+        keys.add("displayed")
+        if type(payload.get("displayed")) is not bool:
+            return False
+    target = payload.get("target_request_id")
+    return (payload.keys() == keys and isinstance(target, str)
+            and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", target))
 
 
 def _handle(controller, line):
+    response, shutdown = _dispatch(controller, line)
+    start = controller.start
+    if (start is not None and start.awaiting_notice and response is not None
+            and response["status"] == "error"):
+        # Fail closed on malformed, stale or ambiguous acknowledgement.
+        start.awaiting_notice = False
+        start.answered.set()
+    return response, shutdown
+
+
+def _dispatch(controller, line):
     manager = controller.manager
     try:
         data = json.loads(line.decode("utf-8"), object_pairs_hook=_JSONObject)
@@ -112,7 +169,10 @@ def _handle(controller, line):
             or (session_id is not None and not _identifier(session_id))
             or (expected is not None and type(expected) is not int)):
         return _error(request_id, "invalid_request")
-    if command == "investigate":
+    if command in _STARTS | _START_CONTROLS:
+        if not _valid_start(command, request_id, payload):
+            return _error(request_id, "invalid_request")
+    elif command == "investigate":
         if payload.keys() != {"text"} or not valid_question(payload["text"]):
             return _error(request_id, "invalid_request")
     elif command == "synthesize":
@@ -144,19 +204,34 @@ def _handle(controller, line):
     if command not in _COMMANDS:
         return _error(request_id, "unknown_command")
 
-    if command in ("new_game", "shutdown", "voice_status"):
+    if command in _STARTS | _START_CONTROLS | {"new_game", "shutdown", "voice_status"}:
         if session_id is not None or expected is not None:
             return _error(request_id, "invalid_request")
     elif session_id is None or (expected is None) != (command == "get_state"):
         return _error(request_id, "invalid_request")
 
     try:
-        if request_id in controller.generation_ids:
+        if request_id in controller.start_ids or request_id in controller.generation_ids:
             return _error(request_id, "request_conflict")
         if command not in ("commit_turn", "commit_deduction"):
             manager.reject_committed_request_reuse(request_id)
         if command == "shutdown":
             return _response(request_id, "ok", {}), True
+        if command in _START_CONTROLS:
+            controller.start_ids.add(request_id)
+            controller.control_start(command, payload)
+            return _response(request_id, "ok", {}), False
+        if controller.start is not None:
+            if command in _STARTS:
+                controller.start_ids.add(request_id)
+            return _error(request_id, "generation_busy")
+        if command in _STARTS:
+            return controller.start_game(request_id, command, payload), False
+        if command == "get_hint":
+            if controller.active is not None:
+                return _error(request_id, "proposal_pending")
+            hint = manager.get_hint(session_id, expected)
+            return _response(request_id, "ok", hint, session_id, expected), False
         if command == "voice_status":
             return _response(request_id, "ok", _voice_status(controller)), False
         if command == "get_history":
@@ -254,8 +329,12 @@ class _Controller:
     """Own session state and IPC output on one thread."""
 
     def __init__(self, conversation, events, voice=None, resolve_test_audio=None, *,
-                 voice_config=_UNRESOLVED_CONFIG, live_stt=False, live_tts=False):
-        self.manager = GameSessionManager()
+                 voice_config=_UNRESOLVED_CONFIG, live_stt=False, live_tts=False,
+                 store=None, open_provider=None):
+        self.manager = GameSessionManager(store=store)
+        self.open_provider = open_provider
+        self.start = None
+        self.start_ids = set()
         self.conversation = conversation
         self.voice = voice
         self.resolve_test_audio = resolve_test_audio
@@ -271,6 +350,55 @@ class _Controller:
         self.stopping = Event()
         self.worker = Thread(target=self.run_worker, daemon=True)
         self.worker.start()
+
+    def start_game(self, request_id, command, payload):
+        if self.active is not None:
+            return _error(request_id, "generation_busy")[0]
+        self.start_ids.add(request_id)
+        start = _Start(request_id)
+        if command == "new_generated_game":
+            provider = self.open_provider
+            if provider is None:
+                config = self.voice_config
+                if (config is None or config is _UNRESOLVED_CONFIG or not config.allow_real_api
+                        or os.environ.get("VOICEMYSTERY_ALLOW_REAL_API") == "0"):
+                    return _error(request_id, "generation_disabled")[0]
+                provider = lambda: nullcontext(FrameworkTextProvider(config=config))
+
+            def work():
+                return self.manager.new_generated_game(
+                    request_id, payload["conditions"], provider,
+                    lambda code, text: start.notify(self.events, code, text), cancelled=start.cancelled,
+                )
+        else:
+            def work():
+                return self.manager.load_generated_game(payload["case_id"], cancelled=start.cancelled)
+        try:
+            self.jobs.put_nowait((start, command, work))
+        except Full:
+            return _error(request_id, "generation_busy")[0]
+        self.start = start
+        return None
+
+    def control_start(self, command, payload):
+        start = self.start
+        if start is None or start.request_id != payload["target_request_id"]:
+            raise GameSessionError("request_conflict")
+        if command == "cancel_game_start":
+            if start.cancelled.is_set():
+                raise GameSessionError("request_conflict")
+            start.cancel()
+        else:
+            if not start.awaiting_notice or start.answered.is_set():
+                raise GameSessionError("request_conflict")
+            start.awaiting_notice = False
+            start.displayed = payload["displayed"]
+            start.answered.set()
+
+    def notice(self, start, code, text):
+        if start is self.start and not start.answered.is_set():
+            start.awaiting_notice = True
+            return _response(start.request_id, "fallback", {"code": code, "text": text})
 
     def start_generation(self, request_id, session_id, version, command, payload):
         if self.active is not None:
@@ -370,8 +498,11 @@ class _Controller:
             generation, stage, work = job
             result, code = None, None
             try:
-                generation.check_cancelled()
+                if generation.cancelled.is_set():
+                    raise GameSessionError("cancelled")
                 result = work()
+            except ScenarioGenerationError as error:
+                code = error.code if error.code in ("cancelled", "stored_scenario_invalid") else "scenario_invalid"
             except (TextConversationError, DeductionAnalysisError, GameSessionError) as error:
                 code = error.code
             except Exception:
@@ -379,6 +510,8 @@ class _Controller:
             self.events.put(("completion", (generation, stage, result, code)))
 
     def stop(self):
+        if self.start is not None:
+            self.start.cancel()
         self.invalidate_generation()
         self.stopping.set()
         try:
@@ -406,6 +539,18 @@ class _Controller:
             self.cancelled_response = _error(active.request_id, "cancelled")[0]
 
     def complete(self, generation, stage, value, code):
+        if isinstance(generation, _Start):
+            if generation is not self.start:
+                return None
+            self.start = None
+            if code is not None:
+                if code == "fallback_notification_failed" and generation.cancelled.is_set():
+                    code = "cancelled"
+                return _error(generation.request_id, code)[0]
+            # A cancel receipt can race a committed start. Only the manager's
+            # terminal result determines whether the new session is visible.
+            self.generation_ids.clear()
+            return _response(generation.request_id, "ok", value, value["session_id"], value["state_version"])
         if generation is not self.active or generation.cancelled.is_set():
             return None
         self.active = None
@@ -496,7 +641,7 @@ def _write_response(output, response):
     output.flush()
 
 
-def main(conversation=None, *, voice=None, resolve_test_audio=None):
+def main(conversation=None, *, voice=None, resolve_test_audio=None, store=None, open_provider=None):
     # The framework can redirect process-wide stdout while the controller is sending.
     output = sys.stdout.buffer
     if conversation is None:
@@ -515,7 +660,7 @@ def main(conversation=None, *, voice=None, resolve_test_audio=None):
             voice = VoiceProcessor(stt, tts, recordings=recordings, stop_providers=providers)
     events = Queue()
     controller = _Controller(conversation, events, voice, resolve_test_audio,
-                             voice_config=config, live_stt=stt is not None, live_tts=tts is not None)
+                             store=store, open_provider=open_provider, voice_config=config, live_stt=stt is not None, live_tts=tts is not None)
     Thread(target=_read_requests, args=(events,), daemon=True).start()
     exit_code = 0
     try:
@@ -526,6 +671,8 @@ def main(conversation=None, *, voice=None, resolve_test_audio=None):
             shutdown = False
             if event == "request":
                 response, shutdown = _handle(controller, value)
+            elif event == "notice":
+                response = controller.notice(*value)
             else:
                 response = controller.complete(*value)
             if response is not None:

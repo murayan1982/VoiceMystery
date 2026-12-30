@@ -35,6 +35,28 @@ C#は検証済み候補の表示を準備し、commit_turnを送る。Pythonがp
 
 設定優先: 起動元環境 > root .env > FW .env。VOICEMYSTERY_PROVIDER/MODEL/PYTHON、OPENAI_API_KEY等、FRAMEWORK_VOICE_OUTPUT_REAL_TTS=0、FRAMEWORK_VOICE_OUTPUT_ALLOW_PROVIDER_EXECUTION=0、FRAMEWORK_VOICE_OUTPUT_PROVIDER=elevenlabs、ELEVENLABS_API_KEY（空の例）。実設定/VOICE_MASTER等はPhase 2/5。実APIは明示承認、Fakeはネットなし。通常会話2LLM、追加意味検証0〜1、音声でSTT/TTS各1、合計4〜5回。生成初回+最大3再生成。実測未実施。
 
+### VM-6l-P1-I 生成事件の開始・通知・ヒント
+
+上表の生成・ヒントは論理機能名。実装は既存のUTF-8 JSON Lines、protocol_version 1の要求・応答形式を使う。new_game は従来どおり空payloadで固定CASE-001を開始する。開始・制御では session_id と expected_state_version は null。各要求に異なる request_id を割り当てる。開始・制御のIDは英数字、ハイフン、下線の1〜128文字。
+
+| command | payload | 成功結果 |
+|---|---|---|
+| new_generated_game | {"conditions":{}} または部分指定 | 新しい公開BRIEFING |
+| load_generated_game | {"case_id":"CASE-002"} | 指定事件の公開BRIEFING |
+| cancel_game_start | {"target_request_id":"開始ID"} | 取消受付 |
+| acknowledge_fallback | {"target_request_id":"開始ID","displayed":true} | 表示結果の受付 |
+| get_hint | {} | kind と text |
+
+生成の request_id が親要求IDとなる。条件はシナリオ生成契約の制限に従う。保存済みIDはCASE-002〜999。パス、原本、候補、採用結果、Provider指定は受け付けない。重複キー、余分なフィールド、不正な型は invalid_request。実API無効の新規生成は generation_disabled で事前拒否し、再試行や代替開始を行わない。保存済み事件の読込失敗は stored_scenario_invalid。
+
+開始は調査・推理と同じ直列workerを使い、セッション成立前の取消を cancel_generation と分離する。開始・制御のID再使用や対象不一致は request_conflict、開始中の競合は generation_busy。制御受付は制御側の要求ID、status=ok、session_id と state_version は null、空payload。開始側はworker完了後に元の要求IDで終端応答を一度返す。成功時は新規セッションIDと状態版0が公開BRIEFINGと一致し、ターン数0。取消受付後も開始確定済みなら成功を表示する。確定前の取消は開始を拒否し、保存済み事件は保持する。
+
+生成失敗による代替開始では開始IDで中間応答 status=fallback を返す。session_id と state_version は null、payload は {"code":"scenario_generation_fallback","text":"シナリオの生成に失敗したため、固定事件に切り替えます。"}。WPFは対応する要求・内容を検証して表示し、表示確認後のみ displayed=true を送る。表示失敗は false。確定ロック外で最大30秒待ち、拒否、不正応答、切断、期限切れ、確定前取消では固定事件を開始しない。中間通知は一回限りで、終端を兼ねない。
+
+開始専用の待機は120秒、取消後の終了待ちは最大30秒を目安とし、結果不明の接続は破棄する。自動再送は行わない。通常の調査・推理は5秒、音声は50秒を維持する。これらはオフライン統合の待機条件であり、実APIの通信・費用上限は別途決定する。
+
+get_hint は調査中の session_id と expected_state_version を必須とし、応答で同一セッション・状態版を照合する。kind は specific または general。既存のフェーズ・保留提案・更新元の照合を維持する。
+
 ## 設定読み込みの詳細（VM-2f）
 
 - `bridge.config.load_config()` は設定を明示的に読み込み、変更不可の `Configuration` を返す。優先順位は起動元環境、Voice Mysteryルートの `.env`、FWルートの `.env`、安全な既定値の順。両ルートは絶対パスで指定でき、設定ファイルの探索はカレントディレクトリに依存しない。

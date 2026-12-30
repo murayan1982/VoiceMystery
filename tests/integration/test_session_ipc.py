@@ -1416,3 +1416,254 @@ class GroundedReplyIPCTests(_SessionIPCProcess):
         final = self._investigate(question("資料不足"))["payload"]
         self.assertEqual(final["reply_text"], INSUFFICIENT_MATERIALS_REPLY)
         self.assertEqual(final["state"]["clues"], confirmed["clues"])
+
+
+def _generated_worker(root):
+    """Trusted test bootstrap, never selected by an IPC command."""
+    from contextlib import nullcontext
+    from bridge import session_ipc
+    from bridge.provider_contract import LLMRole
+    from bridge.text_conversation import TextConversation
+    from game.scenario_store import ScenarioStore
+    from tests.fakes.fake_llm import FakeLLM
+    from tests.unit.test_generated_scenario_validation import _fixture
+    from tests.unit.test_scenario_generation_pipeline import _reviews, _success
+    from tests.unit.test_text_conversation import _analysis, _success as reply
+
+    cases = FakeLLM({
+        LLMRole.SCENARIO_GENERATOR: [_success(_fixture(number).decode()) for number in ("002", "003")]
+        + [_success("{")] * 4,
+        LLMRole.SCENARIO_REVIEWER: _reviews("002") + _reviews("003"),
+    })
+    conversation = FakeLLM({
+        LLMRole.INTENT_ANALYZER: [_analysis("ask_key_record"), _analysis("ask_audit_records")],
+        LLMRole.CHARACTER_RESPONDER: [reply(), reply()],
+        LLMRole.DEDUCTION_ANALYZER: [_success(json.dumps(dict(
+            actor="owner", method="main_key", motive="conceal_secret", location="locked_box",
+        )))],
+    })
+    return session_ipc.main(TextConversation(conversation), store=ScenarioStore(root),
+                            open_provider=lambda: nullcontext(cases))
+
+
+class GeneratedGameIPCTests(_SessionIPCProcess):
+    worker = ["-c", """
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from tests.integration.test_session_ipc import _generated_worker
+raise SystemExit(_generated_worker(Path.cwd() / "generated"))
+""", str(_ROOT)]
+
+    def assert_rejected(self, response, code, request_id=None):
+        self.assertTrue(response["request_id"])
+        self._assert_error(response, code, request_id or response["request_id"])
+
+    def generate(self, conditions=None):
+        return self._game("new_generated_game", payload={"conditions": conditions or {}})
+
+    def at(self, state, command, **payload):
+        return self._request(command, session_id=state["session_id"],
+                             expected_state_version=state["state_version"], payload=payload)
+
+    def test_generated_play_and_reload(self):
+        fixed = self._game("new_game")
+        self._send(self.at(fixed, "close_game"))
+        game = self.generate({"actor": "主人"})
+        self.assertEqual(set(game), _PUBLIC)
+        self.assertEqual((game["scenario_id"], game["phase"], game["state_version"]), ("CASE-002", "BRIEFING", 0))
+        self.assertEqual(game["clues"], [])
+        self.assertNotIn("truth", json.dumps(game))
+        self.assert_rejected(self._send(self.at(game, "get_hint")), "invalid_phase")
+        state = self._send(self.at(game, "start_investigation"))["payload"]
+        hint = self._send(self.at(state, "get_hint"))
+        self.assertEqual(set(hint["payload"]), {"kind", "text"})
+        self.assertEqual(hint["state_version"], state["state_version"])
+        self.assertEqual(self._game("get_state", session_id=state["session_id"]), state)
+        self.assertEqual(self._send(self.at(state, "get_history", before_turn=None))["payload"]["entries"], [])
+        for question in ("鍵の記録は？", "監査記録は？"):
+            proposal = self._propose(self.at(state, "investigate", text=question))
+            self.assert_rejected(self._send(self.at(state, "get_hint")), "proposal_pending")
+            state = self._send(proposal)["payload"]["state"]
+        self.assertEqual(len(state["clues"]), 3)
+        self.assertEqual(len(self._send(self.at(state, "get_history", before_turn=None))["payload"]["entries"]), 2)
+        state = self._send(self.at(state, "start_deduction"))["payload"]
+        evaluation = self._send(self.at(state, "evaluate_deduction", actor="主人", method="本鍵",
+                                        motive="秘密の隠蔽", location="鍵付きの箱"))["payload"]
+        result = self._send(self.at(evaluation["state"], "commit_deduction",
+                                    proposal_id=evaluation["proposal_id"]))["payload"]
+        self.assertEqual((result["score"], result["ending"]["outcome"]), (100, "complete"))
+        self._send(self.at(result["state"], "close_game"))
+        second = self.generate()
+        self.assertEqual(second["scenario_id"], "CASE-003")
+        self._send(self.at(second, "close_game"))
+        loaded = self._game("load_generated_game", payload={"case_id": "CASE-002"})
+        self.assertNotEqual(game["session_id"], loaded["session_id"])
+        self.assertEqual(dict(loaded, session_id=game["session_id"]), game)
+        self.assert_rejected(self._send(self.at(game, "get_hint")), "session_mismatch")
+
+    def test_invalid_inputs_and_duplicate_ids(self):
+        for conditions in (None, [], {"actor": " "}, {"actor": "a" * 61}, {"actor": 3},
+                           {"unknown": "value"}, {"method": "a\nb"}):
+            self.assert_rejected(self._send(self._request("new_generated_game",
+                                                       payload={"conditions": conditions})), "invalid_request")
+        for case in ("CASE-001", "CASE-000", "../CASE-002", "CASE-２１２", None):
+            self.assert_rejected(self._send(self._request("load_generated_game",
+                                                       payload={"case_id": case})), "invalid_request")
+        for extra in ("path", "raw_json", "provider", "candidate"):
+            self.assert_rejected(self._send(self._request("new_generated_game",
+                                                       payload={"conditions": {}, extra: "x"})), "invalid_request")
+        request = self._request("new_generated_game", payload={"conditions": {}})
+        wire = json.dumps(request).replace('"conditions": {}', '"conditions": {"actor":"a","actor":"b"}')
+        self.assert_rejected(self._exchange(wire.encode())[0], "invalid_request")
+        self.assert_rejected(self._send(dict(request, request_id="bad id")), "invalid_request")
+        self.assertEqual(self._send(request)["status"], "ok")
+        self.assert_rejected(self._send(request), "request_conflict")
+        self.assert_rejected(self._send(self._request("load_generated_game", payload={"case_id": "CASE-999"})),
+                           "stored_scenario_invalid")
+
+    def fallback(self):
+        self.generate()
+        self.generate()
+        request = self._request("new_generated_game", payload={"conditions": {}})
+        notice = self._send(request)
+        self.assertEqual((notice["status"], notice["request_id"], notice["session_id"], notice["state_version"]),
+                         ("fallback", request["request_id"], None, None))
+        self.assertEqual(notice["payload"], {"code": "scenario_generation_fallback",
+                                             "text": "シナリオの生成に失敗したため、固定事件に切り替えます。"})
+        return request["request_id"]
+
+    def test_fallback_acknowledged(self):
+        target = self.fallback()
+        receipt = self._send(self._request("acknowledge_fallback", payload={"target_request_id": target,
+                                                                            "displayed": True}))
+        self.assertEqual(receipt["status"], "ok")
+        terminal = self._receive()[0]
+        self.assertEqual((terminal["request_id"], terminal["payload"]["scenario_id"]), (target, "CASE-001"))
+
+    def test_fallback_rejected(self):
+        target = self.fallback()
+        self._send(self._request("acknowledge_fallback", payload={"target_request_id": target, "displayed": False}))
+        self.assert_rejected(self._receive()[0], "fallback_notification_failed", target)
+
+    def test_fallback_cancelled(self):
+        target = self.fallback()
+        self._send(self._request("cancel_game_start", payload={"target_request_id": target}))
+        self.assert_rejected(self._receive()[0], "cancelled", target)
+
+    def test_stale_fallback_acknowledgement(self):
+        target = self.fallback()
+        self.assert_rejected(self._send(self._request("acknowledge_fallback",
+                           payload={"target_request_id": "old", "displayed": True})), "request_conflict")
+        self.assert_rejected(self._receive()[0], "fallback_notification_failed", target)
+
+    def test_malformed_fallback_acknowledgement(self):
+        target = self.fallback()
+        request = self._request("acknowledge_fallback", payload={"target_request_id": target, "displayed": 1})
+        self.assert_rejected(self._send(request), "invalid_request", request["request_id"])
+        self.assert_rejected(self._receive()[0], "fallback_notification_failed", target)
+
+    def test_corrupt_saved_case_preserves_session(self):
+        game = self.generate()
+        directory = self.worker_directory / "generated" / "CASE-002"
+        for name in ("manifest.json", "scenario.json"):
+            with self.subTest(name=name):
+                path = directory / name
+                original = path.read_bytes()
+                path.write_bytes(b"{}")
+                request = self._request("load_generated_game", payload={"case_id": "CASE-002"})
+                self.assert_rejected(self._send(request), "stored_scenario_invalid", request["request_id"])
+                self.assertEqual(self._game("get_state", session_id=game["session_id"]), game)
+                self.assertEqual(path.read_bytes(), b"{}")
+                path.write_bytes(original)
+
+    def test_disconnect_during_notice(self):
+        self.fallback()
+        self.child.stdin.close()
+        self.assertEqual(self.child.wait(timeout=3), 0)
+
+
+class FallbackTimeoutTests(_SessionIPCProcess):
+    worker = ["-c", """
+import sys
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+from bridge import session_ipc
+from tests.integration.test_session_ipc import _generated_worker
+with patch.object(session_ipc, "_NOTICE_TIMEOUT", 0):
+    raise SystemExit(_generated_worker(Path.cwd() / "generated"))
+""", str(_ROOT)]
+
+    def test_unanswered_notice_does_not_commit(self):
+        for number in ("002", "003"):
+            game = self._game("new_generated_game", payload={"conditions": {}})
+            self.assertEqual(game["scenario_id"], f"CASE-{number}")
+        request = self._request("new_generated_game", payload={"conditions": {}})
+        notice = self._send(request)
+        self.assertEqual((notice["status"], notice["request_id"]), ("fallback", request["request_id"]))
+        self._assert_error(self._receive()[0], "fallback_notification_failed", request["request_id"])
+        self.assertEqual(self._game("get_state", session_id=game["session_id"]), game)
+
+
+class DisabledGenerationTests(_SessionIPCProcess):
+    def test_disabled_before_generation(self):
+        request = self._request("new_generated_game", payload={"conditions": {}})
+        self._assert_error(self._send(request), "generation_disabled", request["request_id"])
+        self.assertEqual(self._game("new_game")["scenario_id"], "CASE-001")
+
+
+class GameStartRaceTests(unittest.TestCase):
+    def setUp(self):
+        from contextlib import nullcontext
+        from bridge import session_ipc
+        from game.scenario_store import ScenarioStore
+        from tests.fakes.scripted_response import ResponseGate
+        from tests.unit.test_scenario_game_start import _provider
+
+        self.gate = ResponseGate()
+        self.fake = _provider(gate=self.gate)
+        self.events = Queue()
+        self.controller = session_ipc._Controller(
+            None, self.events, store=ScenarioStore(Path(self.enterContext(TemporaryDirectory())) / "generated"),
+            open_provider=lambda: nullcontext(self.fake),
+        )
+        self.addCleanup(self.controller.worker.join, 3)
+        self.addCleanup(self.controller.stop)
+        self.addCleanup(self.gate.close)
+        self.request = _SessionIPCProcess._request("new_generated_game", payload={"conditions": {}})
+        self.cancel = _SessionIPCProcess._request("cancel_game_start",
+                                                   payload={"target_request_id": self.request["request_id"]})
+        self.assertIsNone(self.send(self.request))
+        self.assertTrue(self.gate.wait_until_started())
+
+    def send(self, request):
+        from bridge import session_ipc
+        return session_ipc._handle(self.controller, json.dumps(request).encode())[0]
+
+    def completion(self):
+        event, value = self.events.get(timeout=3)
+        self.assertEqual(event, "completion")
+        return value
+
+    def test_cancel_before_completion_and_late_delivery(self):
+        self.assertEqual(self.send(self.request)["payload"]["code"], "request_conflict")
+        other = dict(self.request, request_id="other")
+        self.assertEqual(self.send(other)["payload"]["code"], "generation_busy")
+        self.assertEqual(self.send(self.cancel)["status"], "ok")
+        self.assertEqual(self.send(other)["payload"]["code"], "request_conflict")
+        self.gate.release()
+        result = self.controller.complete(*self.completion())
+        self.assertEqual(result["payload"]["code"], "cancelled")
+        self.assertEqual(self.fake.call_count, 1)
+        self.assertEqual(self.send(_SessionIPCProcess._request("new_game"))["status"], "ok")
+
+    def test_cancel_after_commit_keeps_success(self):
+        self.gate.release()
+        value = self.completion()
+        self.assertEqual(self.send(self.cancel)["status"], "ok")
+        result = self.controller.complete(*value)
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(self.controller.manager.get_state(result["session_id"]), result["payload"])
+        self.assertIsNone(self.controller.complete(*value))
+        self.assertEqual(self.send(self.cancel)["payload"]["code"], "request_conflict")

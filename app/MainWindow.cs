@@ -184,20 +184,112 @@ namespace VoiceMystery
             voiceInput = false;
             latestInvestigationReply = null;
             ResetPage("Voice Mystery", "TitleHeading");
-            AddAction("ニューゲーム", "NewGame", () => BeginOperation("事件を準備しています…", async () =>
+            AddAction("ニューゲーム（固定事件）", "NewGame", () => BeginOperation("事件を準備しています…", async () =>
             {
                 SetSession(await client.SendAsync("new_game", null));
                 if (!closing)
                     ShowBriefing();
             }), true);
+            AddAction("新しい事件を生成する", "GenerateGame", () => ShowGameStart(true), false);
+            AddAction("保存済み事件を遊ぶ", "LoadGame", () => ShowGameStart(false), false);
             AddAction("設定", "Settings", ShowSettings, false);
             AddAction("終了", "ExitGame", Close, false);
+        }
+
+        private void ShowGameStart(bool generate)
+        {
+            ResetPage(generate ? "新しい事件を生成する" : "保存済み事件を遊ぶ", "GameStartHeading");
+            var inputs = new Dictionary<string, TextBox>();
+            string[] keys = generate ? new[] { "missing_item", "actor", "method", "motive", "location" }
+                : new[] { "case_id" };
+            string[] labels = generate ? new[] { "紛失物（120文字）", "持出人（60文字）", "方法（100文字）",
+                "動機（100文字）", "最初の保管場所（100文字）" } : new[] { "事件ID（例 CASE-002）" };
+            if (generate)
+                AddText("空欄の項目はおまかせです。指定内容は真相の手がかりになります。", "ConditionGuide");
+            for (int i = 0; i < keys.Length; i++)
+            {
+                AddText(labels[i], "Label_" + keys[i]);
+                var box = new TextBox { FontSize = 18, Padding = new Thickness(6) };
+                AutomationProperties.SetAutomationId(box, "Input_" + keys[i]);
+                AutomationProperties.SetName(box, labels[i]);
+                inputs.Add(keys[i], box);
+                InsertContent(box);
+            }
+            AddAction(generate ? "生成を開始" : "事件を開始", "ConfirmGameStart", () =>
+                BeginOperation(generate ? "事件を生成しています…" : "保存済み事件を確認しています…", async () =>
+                {
+                    var conditions = new Dictionary<string, string>();
+                    foreach (var pair in inputs)
+                    {
+                        if (!ValidStartInput(pair.Key, pair.Value.Text))
+                        {
+                            SetStatus("入力内容と文字数を確認してください。");
+                            return;
+                        }
+                        if (pair.Value.Text.Length != 0)
+                            conditions.Add(pair.Key, pair.Value.Text);
+                    }
+                    string caseId = generate ? null : inputs["case_id"].Text;
+                    foreach (var box in inputs.Values)
+                        box.IsEnabled = false;
+                    try
+                    {
+                        var result = await WithGenerationCancellation((cancel, done) =>
+                            client.StartGameAsync(conditions, caseId, cancel, ShowFallbackAsync));
+                        SetSession(result);
+                        if (!closing)
+                        {
+                            ShowBriefing();
+                            if (generate && result.ScenarioId == "CASE-001")
+                                SetStatus("シナリオの生成に失敗したため、固定事件に切り替えます。");
+                        }
+                    }
+                    catch (SessionRejectedException error)
+                    {
+                        if (closing)
+                            return;
+                        if (error.Code == "cancelled")
+                            ShowTitle();
+                        SetStatus(error.Code == "cancelled" ? "事件の開始を取り消しました。"
+                            : error.Code == "generation_disabled" ? "実APIが無効のため生成できません。"
+                            : error.Code == "stored_scenario_invalid" ? "保存済み事件が見つからないか、内容を確認できません。"
+                            : error.Code == "invalid_request" ? "入力内容を確認してください。"
+                            : "事件を開始できませんでした。");
+                    }
+                    finally
+                    {
+                        foreach (var box in inputs.Values)
+                            box.IsEnabled = true;
+                    }
+                }), true);
+            AddAction("タイトルに戻る", "GameStartBack", ShowTitle, false);
+        }
+
+        private static bool ValidStartInput(string key, string text)
+        {
+            if (key == "case_id")
+                return System.Text.RegularExpressions.Regex.IsMatch(text, @"\ACASE-[0-9]{3}\z")
+                    && text != "CASE-000" && text != "CASE-001";
+            int limit = key == "missing_item" ? 120 : key == "actor" ? 60 : 100;
+            return text.Length == 0 || (!String.IsNullOrWhiteSpace(text)
+                && SessionClient.TextWithinLimit(text, limit) && !Array.Exists(text.ToCharArray(), Char.IsControl));
+        }
+
+        private async Task<bool> ShowFallbackAsync(string text)
+        {
+            if (closing)
+                return false;
+            SetStatus(text);
+            await Dispatcher.Yield(DispatcherPriority.Loaded);
+            return !closing && IsVisible && WindowState != WindowState.Minimized && status.IsVisible
+                && status.IsArrangeValid && status.ActualHeight > 0 && status.ActualWidth > 0
+                && status.Text == text;
         }
 
         private void ShowSettings()
         {
             ResetPage("設定", "SettingsHeading");
-            AddText("事件形式　固定事件（CASE 001）", "ScenarioSetting");
+            AddText("事件形式　固定・新規生成・保存済み", "ScenarioSetting");
             AddText("対話形式　テキスト・音声", "InputSetting");
             var volume = Label("", 19, TextBrush);
             AutomationProperties.SetAutomationId(volume, "AudioVolumeValue");
@@ -289,6 +381,7 @@ namespace VoiceMystery
         private void ShowBriefing()
         {
             ResetPage(session.Title, "BriefingHeading");
+            AddText(session.ScenarioId, "ScenarioId");
             AddText(session.Location, "ScenarioLocation");
             AddText(session.Overview, "ScenarioOverview");
             AddAction("調査開始", "StartInvestigation", () => BeginOperation("調査を開始しています…", async () =>
@@ -321,6 +414,12 @@ namespace VoiceMystery
             latestReplyView = latestReply;
             evidenceView = evidence;
             InsertContent(DraftPanel());
+            AddAction("ヒント", "GetHint", () => BeginOperation("ヒントを確認しています…", async () =>
+            {
+                string hint = await client.GetHintAsync(session);
+                if (!closing)
+                    SetStatus(hint);
+            }), false);
             AddAction("会話履歴", "OpenHistory", OpenHistory, false);
             AddAction("最終推理へ", "StartDeduction", StartDeduction, true);
             AddReturnAction();
@@ -623,17 +722,12 @@ namespace VoiceMystery
             foreach (EndingEvidence evidence in ending.Missing)
                 AddText(evidence.Title + "\n" + evidence.Text, "EndingMissingClue");
             AddReturnAction();
-            AddAction("もう一度遊ぶ", "ReplayEnding", () => BeginOperation("事件を準備しています…", async () =>
+            AddAction("次の事件を選ぶ", "ReplayEnding", () => BeginOperation("事件を終了しています…", async () =>
             {
                 await client.SendAsync("close_game", session);
                 SetSession(null);
-                if (closing)
-                    return;
-                ShowTitle();
-                SetStatus("事件を準備しています…");
-                SetSession(await client.SendAsync("new_game", null));
                 if (!closing)
-                    ShowBriefing();
+                    ShowTitle();
             }), true);
         }
 
@@ -1525,6 +1619,11 @@ namespace VoiceMystery
         private void SetSession(PublicSession snapshot)
         {
             session = snapshot;
+            if (snapshot == null)
+            {
+                latestReplyView = null;
+                evidenceView = null;
+            }
             UpdatePortrait();
             UpdateDiagnostics();
         }

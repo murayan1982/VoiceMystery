@@ -90,4 +90,10 @@ requirements.mdの15項目に加え、全69要件の受入記録、クリーン�
 ## 次の作業
 FW v6.1.0で未統合だったTTS成果物の読取・削除APIは、FW v6.1.1正式版とアプリ統合試験で確認した。移行待ちは解消し、現行FWはv6.1.1に固定する。
 
-VM-6kのヒント機能はCOMPLETED / ACCEPTED / CLOSED。VM-6jのCORRECTIVE-R1を含めて受入し、FINDING-01・02はRESOLVED / CLOSED。VM-6c-OBS-01はRESOLVED / CLOSED。VM-6c〜VM-6gの主要品質検証は受入完了、Phase 6は11/12件（91.7%）で継続中。正式受入は62/83件（74.7%）。実モデルの生成成功率・料金、WPF画面表示、IPC連携は未検証。Windows実ジャンクション、電源断耐性、外部からの同時悪意改変は未検証。実モデルの矛盾・漏洩検出と公平性判定の精度、質問の自然さ、別解の排除精度、全代替経路・全会話の安全性、人間の実機プレイは未検証。フォールバックの通知情報は返却済みで、実際の画面表示は後続で扱う。ヒントの意味的安全性と人間による有用性は未検証。次はVM-6lの生成シナリオプレイテスト（READY / NOT_AUTHORIZED）。Phase 7以降はNOT_STARTED。AC-M03-07はNOT_RUN / DEFERREDとし、VM-7fで通常UIのFake実機スモークを実施し、VM-7kで結果を確認する。詳細は [タスクリスト](tasklist.md) を参照。実装・Git操作・外部APIは明示された範囲のみ。
+VM-6kのヒント機能はCOMPLETED / ACCEPTED / CLOSED。VM-6jのCORRECTIVE-R1を含めて受入し、FINDING-01・02はRESOLVED / CLOSED。VM-6c-OBS-01はRESOLVED / CLOSED。VM-6c〜VM-6gの主要品質検証は受入完了、Phase 6は11/12件（91.7%）で継続中。正式受入は62/83件（74.7%）。実モデルの生成成功率・料金は未検証。Windows実ジャンクション、電源断耐性、外部からの同時悪意改変は未検証。実モデルの矛盾・漏洩検出と公平性判定の精度、質問の自然さ、別解の排除精度、全代替経路・全会話の安全性、人間の実機プレイは未検証。フォールバックの通知表示は隔離Fake環境で確認済み。ヒントの意味的安全性と人間による有用性は未検証。VM-6lの生成シナリオプレイテストは継続中。Phase 7以降はNOT_STARTED。AC-M03-07はNOT_RUN / DEFERREDとし、VM-7fで通常UIのFake実機スモークを実施し、VM-7kで結果を確認する。詳細は [タスクリスト](tasklist.md) を参照。実装・Git操作・外部APIは明示された範囲のみ。
+
+VM-6lの内部工程。VM-6l-P1はACCEPTED / CLOSED、VM-6l-P1-IはCOMPLETED / ACCEPTED / CLOSED。CORRECTIVE-R1はACCEPTED / CLOSED、FINDING-01はRESOLVED / CLOSED。追加修正要求は0件。固定・生成・保存済み事件の開始、取消、通知付きフォールバック、ヒント、事件切替を通常UIとIPCに接続した。確定要求の再送では同一応答を照合し、状態の二重更新を防ぐ。
+
+受入済み証跡は初回受入条件13/13 PASS、R1受入条件8/8 PASS、Python通常回帰471/471 PASS、Python独立関連試験87/87 PASS、C#通常回帰49/49 PASS、隔離Fake接続6/6 PASS、確定再送試験4/4 PASS、WPFビルドPASS、FW検証は受入済み。各区分は別集計。独立レビューではC#・WPFの実行試験を実施していない。実モデル・実API・人間による実機プレイは未検証。
+
+内部工程は正式タスク数に加算しない。正式受入62/83件（74.7%）、Phase 6は11/12件（91.7%）で継続中。VM-6l-P2はREADY / NOT_AUTHORIZED、VM-6l-P3とPhase 7以降はNOT_STARTED。VM-6c-OBS-01はRESOLVED / CLOSED、M01-OBS-01・02は継続管理。AC-M03-07はNOT_RUN / DEFERREDを維持し、VM-7fで実施、VM-7kで結果を確認する。

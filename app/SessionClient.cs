@@ -44,6 +44,7 @@ namespace VoiceMystery
     internal sealed class PublicSession
     {
         internal readonly string Id;
+        internal readonly string ScenarioId;
         internal readonly int Version;
         internal readonly int TurnCount;
         internal readonly string Phase;
@@ -56,9 +57,11 @@ namespace VoiceMystery
         internal readonly IList<PublicClue> Clues;
 
         internal PublicSession(string id, int version, int turnCount, string phase, string title, string overview,
-            string location, string backgroundAssetId, string expressionId, PublicCharacter character, IList<PublicClue> clues)
+            string location, string backgroundAssetId, string expressionId, PublicCharacter character, IList<PublicClue> clues,
+            string scenarioId = null)
         {
             Id = id;
+            ScenarioId = scenarioId;
             Version = version;
             TurnCount = turnCount;
             Phase = phase;
@@ -236,6 +239,9 @@ namespace VoiceMystery
     internal sealed class SessionClient
     {
         private const int RequestTimeout = 5000;
+        internal const int StartTimeout = 120000;
+        private const int StartDrainTimeout = 30000;
+        private const string FallbackText = "シナリオの生成に失敗したため、固定事件に切り替えます。";
         private static readonly string[] DeductionKeys = { "actor", "method", "motive", "location" };
         internal const int DeductionAnswerLimit = 1000;
         private const int HistoryPageSize = 20;
@@ -253,6 +259,7 @@ namespace VoiceMystery
         private Transport transport;
         private Task stopping;
         private string lastSessionId;
+        private bool starting;
         internal event Action ConnectionLost;
 
         internal async Task<PublicSession> SendAsync(string command, PublicSession current)
@@ -310,6 +317,115 @@ namespace VoiceMystery
         {
             return SendRequestAsync(commit ? "commit_deduction" : "cancel_deduction", current,
                 new Dictionary<string, object> { { "proposal_id", proposalId } });
+        }
+
+        internal async Task<string> GetHintAsync(PublicSession current)
+        {
+            return (await SendRequestAsync("get_hint", current, null)).ReplyText;
+        }
+
+        private static bool IsStart(string command)
+        {
+            return command == "new_game" || command == "new_generated_game" || command == "load_generated_game";
+        }
+
+        internal async Task<PublicSession> StartGameAsync(Dictionary<string, string> conditions, string caseId,
+            Task cancellation, Func<string, Task<bool>> displayFallback)
+        {
+            if (starting)
+                throw new SessionRejectedException("generation_busy");
+            starting = true;
+            try
+            {
+                return await RunStartAsync(conditions, caseId, cancellation, displayFallback);
+            }
+            finally
+            {
+                starting = false;
+            }
+        }
+
+        private async Task<PublicSession> RunStartAsync(Dictionary<string, string> conditions, string caseId,
+            Task cancellation, Func<string, Task<bool>> displayFallback)
+        {
+            try
+            {
+                if (stopping != null)
+                {
+                    await stopping;
+                    stopping = null;
+                }
+                if (transport == null)
+                    StartProcess();
+                string command = caseId == null ? "new_generated_game" : "load_generated_game";
+                var payload = new Dictionary<string, object>();
+                if (caseId == null)
+                    payload.Add("conditions", conditions);
+                else
+                    payload.Add("case_id", caseId);
+                string id = Guid.NewGuid().ToString();
+                var notice = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                bool acknowledged = false;
+                Transport channel = transport;
+                var pending = ExchangeAsync(channel, command, null, StartTimeout + StartDrainTimeout, payload, id,
+                    caseId == null ? notice : null);
+                try
+                {
+                    using (var timer = new CancellationTokenSource())
+                    {
+                        var deadline = Task.Delay(StartTimeout, timer.Token);
+                        var ready = await Task.WhenAny(pending, cancellation, deadline, notice.Task);
+                        if (ready == notice.Task && !cancellation.IsCompleted && !deadline.IsCompleted)
+                        {
+                            bool displayed = await displayFallback(await notice.Task);
+                            if (!cancellation.IsCompleted && !deadline.IsCompleted)
+                            {
+                                await ExchangeAsync(channel, "acknowledge_fallback", null, RequestTimeout,
+                                    new Dictionary<string, object> { { "target_request_id", id }, { "displayed", displayed } });
+                                acknowledged = displayed;
+                                ready = await Task.WhenAny(pending, cancellation, deadline);
+                            }
+                        }
+                        if (ready != pending && !pending.IsCompleted)
+                        {
+                            // A receipt is not the terminal result. A completed start can win this race.
+                            try
+                            {
+                                await ExchangeAsync(channel, "cancel_game_start", null, RequestTimeout,
+                                    new Dictionary<string, object> { { "target_request_id", id } });
+                            }
+                            catch (SessionRejectedException error)
+                            {
+                                if (error.Code != "request_conflict")
+                                    throw new SessionConnectionException();
+                            }
+                            if (await Task.WhenAny(pending, Task.Delay(StartDrainTimeout)) != pending)
+                                throw new SessionConnectionException();
+                        }
+                        timer.Cancel();
+                    }
+                    var state = (await pending).State;
+                    Require(state.Id != lastSessionId);
+                    Require(caseId == null ? (state.ScenarioId == "CASE-001") == notice.Task.IsCompleted
+                        && (!notice.Task.IsCompleted || acknowledged) : state.ScenarioId == caseId);
+                    lastSessionId = state.Id;
+                    return state;
+                }
+                finally
+                {
+                    ObserveFault(pending);
+                }
+            }
+            catch (SessionRejectedException)
+            {
+                throw;
+            }
+            catch (Exception)
+            {
+                // An unconfirmed start must not share a connection with the next session.
+            }
+            await AbortAsync();
+            throw new SessionConnectionException();
         }
 
         private async Task<SessionResponse> GenerateAsync(string command, PublicSession current,
@@ -422,18 +538,21 @@ namespace VoiceMystery
             Dictionary<string, object> proposal, string question)
         {
             string requestId = Guid.NewGuid().ToString();
+            bool retried = false;
             try
             {
-                SessionResponse committed = await ExchangeAsync(channel, command, current, RequestTimeout, proposal, requestId);
-                return command == "commit_turn"
+                SessionResponse committed = await ExchangeAsync(channel, command, current, RequestTimeout,
+                    proposal, requestId, onRetry: () => retried = true);
+                return command == "commit_turn" && !retried
                     ? new SessionResponse(committed.State, committed.ReplyText, isNewTurn: true)
                     : committed;
             }
             catch (TimeoutException) { }
-
-            try { return await ExchangeAsync(channel, command, current, RequestTimeout, proposal, requestId); }
-            catch (TimeoutException) { }
-            catch (SessionRejectedException) { }
+            catch (SessionRejectedException)
+            {
+                if (!retried)
+                    throw;
+            }
 
             SessionResponse latest;
             try
@@ -585,10 +704,23 @@ namespace VoiceMystery
         }
 
         private static async Task<SessionResponse> ExchangeAsync(Transport channel, string command,
-            PublicSession current, int milliseconds, Dictionary<string, object> payload = null, string requestId = null)
+            PublicSession current, int milliseconds, Dictionary<string, object> payload = null, string requestId = null,
+            TaskCompletionSource<string> notice = null, Action onRetry = null)
         {
             Require(channel != null);
             requestId = requestId ?? Guid.NewGuid().ToString();
+            byte[] bytes = SerializeRequest(command, current, payload, requestId);
+            Require(onRetry == null || command == "commit_turn" || command == "commit_deduction");
+            XElement root = await channel.ExchangeAsync(requestId, bytes, milliseconds, notice, onRetry);
+            int? beforeTurn = command == "get_history" ? (int?)payload["before_turn"] : null;
+            return ReadResponse(root, requestId, command, current, beforeTurn,
+                command == "get_state" && payload != null,
+                command == "synthesize" ? (int?)payload["turn"] : null);
+        }
+
+        internal static byte[] SerializeRequest(string command, PublicSession current,
+            Dictionary<string, object> payload, string requestId)
+        {
             var request = new Dictionary<string, object>
             {
                 { "protocol_version", 1 }, { "request_id", requestId },
@@ -596,12 +728,48 @@ namespace VoiceMystery
                 { "expected_state_version", current == null || command == "get_state" ? (int?)null : current.Version },
                 { "command", command }, { "payload", payload ?? new Dictionary<string, object>() }
             };
-            byte[] bytes = Utf8.GetBytes(new JavaScriptSerializer().Serialize(request) + "\n");
-            XElement root = await channel.ExchangeAsync(requestId, bytes, milliseconds);
-            int? beforeTurn = command == "get_history" ? (int?)payload["before_turn"] : null;
-            return ReadResponse(root, requestId, command, current, beforeTurn,
-                command == "get_state" && payload != null,
-                command == "synthesize" ? (int?)payload["turn"] : null);
+            return Utf8.GetBytes(new JavaScriptSerializer().Serialize(request) + "\n");
+        }
+
+        internal static void ReceiveFallback(XElement root, string id, TaskCompletionSource<string> notice)
+        {
+            Require(notice != null && notice.TrySetResult(ReadFallback(root, id)));
+        }
+
+        private static string ReadFallback(XElement root, string id)
+        {
+            var outer = Object(root, "protocol_version", "request_id", "session_id", "status", "state_version", "payload");
+            Require(Number(outer["protocol_version"]) == 1 && Text(outer["request_id"]) == id
+                && Text(outer["status"]) == "fallback" && IsType(outer["session_id"], "null")
+                && IsType(outer["state_version"], "null"));
+            var payload = Object(outer["payload"], "code", "text");
+            Require(Text(payload["code"]) == "scenario_generation_fallback" && Text(payload["text"]) == FallbackText);
+            return FallbackText;
+        }
+
+        internal sealed class CommitReplay
+        {
+            internal readonly string Id;
+            private XElement first;
+            private bool matched;
+
+            internal CommitReplay(string id)
+            {
+                Id = id;
+            }
+
+            // Only the first response completes the request. The second must repeat it in full.
+            internal bool IsDuplicate(XElement response)
+            {
+                if (first == null)
+                {
+                    first = response;
+                    return false;
+                }
+                Require(!matched && XNode.DeepEquals(first, response));
+                matched = true;
+                return true;
+            }
         }
 
         private sealed class Transport
@@ -611,6 +779,11 @@ namespace VoiceMystery
             private readonly SemaphoreSlim writer = new SemaphoreSlim(1);
             private readonly Dictionary<string, TaskCompletionSource<XElement>> pending =
                 new Dictionary<string, TaskCompletionSource<XElement>>(StringComparer.Ordinal);
+            private readonly Dictionary<string, TaskCompletionSource<string>> notices =
+                new Dictionary<string, TaskCompletionSource<string>>(StringComparer.Ordinal);
+            // The window serializes commits. Keep the most recent retry until the next
+            // retry, including the interval after its caller has consumed the first reply.
+            private CommitReplay retry;
             private bool failed;
             private readonly TaskCompletionSource<bool> disconnected = new TaskCompletionSource<bool>(
                 TaskCreationOptions.RunContinuationsAsynchronously);
@@ -622,31 +795,57 @@ namespace VoiceMystery
                 Task.Run((Action)ReadResponses);
             }
 
-            internal async Task<XElement> ExchangeAsync(string id, byte[] bytes, int milliseconds)
+            internal async Task<XElement> ExchangeAsync(string id, byte[] bytes, int milliseconds,
+                TaskCompletionSource<string> notice, Action onRetry)
             {
                 var response = new TaskCompletionSource<XElement>(TaskCreationOptions.RunContinuationsAsynchronously);
                 lock (gate)
                 {
                     Require(!failed);
                     pending.Add(id, response);
+                    if (notice != null)
+                        notices.Add(id, notice);
                 }
                 try
                 {
                     ObserveFault(WriteRequestAsync(bytes));
-                    using (var timeout = new CancellationTokenSource())
+                    while (!await WaitForResponseAsync(response.Task, milliseconds))
                     {
-                        if (await Task.WhenAny(response.Task, Task.Delay(milliseconds, timeout.Token)) != response.Task)
-                            throw new TimeoutException();
-                        timeout.Cancel();
+                        lock (gate)
+                        {
+                            if (response.Task.IsCompleted)
+                                break;
+                            if (onRetry == null)
+                                throw new TimeoutException();
+                            // Keep the same pending entry across both sends. No reply can
+                            // fall between removal of the first waiter and registration of a second.
+                            retry = new CommitReplay(id);
+                            onRetry();
+                            onRetry = null;
+                        }
+                        ObserveFault(WriteRequestAsync(bytes));
                     }
                     return await response.Task;
                 }
                 finally
                 {
                     lock (gate)
+                    {
+                        notices.Remove(id);
                         pending.Remove(id);
+                    }
                     if (response.Task.IsFaulted)
                         GC.KeepAlive(response.Task.Exception);
+                }
+            }
+
+            private static async Task<bool> WaitForResponseAsync(Task response, int milliseconds)
+            {
+                using (var timeout = new CancellationTokenSource())
+                {
+                    bool ready = await Task.WhenAny(response, Task.Delay(milliseconds, timeout.Token)) == response;
+                    timeout.Cancel();
+                    return ready;
                 }
             }
 
@@ -687,8 +886,18 @@ namespace VoiceMystery
                         lock (gate)
                         {
                             TaskCompletionSource<XElement> response;
-                            if (pending.TryGetValue(id, out response))
-                                response.TrySetResult(root);
+                            if (Text(outer["status"]) == "fallback")
+                            {
+                                TaskCompletionSource<string> notice;
+                                Require(notices.TryGetValue(id, out notice) && !pending[id].Task.IsCompleted);
+                                ReceiveFallback(root, id, notice);
+                            }
+                            else if (retry != null && retry.Id == id && retry.IsDuplicate(root))
+                            {
+                                continue;
+                            }
+                            else if (pending.TryGetValue(id, out response))
+                                Require(response.TrySetResult(root));
                         }
                     }
                 }
@@ -714,7 +923,7 @@ namespace VoiceMystery
             }
         }
 
-        private static SessionResponse ReadResponse(XElement root, string requestId, string command,
+        internal static SessionResponse ReadResponse(XElement root, string requestId, string command,
             PublicSession current, int? beforeTurn, bool recovery, int? speechTurn)
         {
             Dictionary<string, XElement> outer = Object(root, "protocol_version", "request_id", "session_id",
@@ -727,7 +936,11 @@ namespace VoiceMystery
             {
                 Require(IsType(outer["session_id"], "null") && IsType(outer["state_version"], "null"));
                 string code = Text(Object(payload, "code")["code"]);
-                Require(ErrorCodes.Contains(code) || (command == "investigate"
+                Require(ErrorCodes.Contains(code)
+                    || (command == "new_generated_game" && code == "generation_disabled")
+                    || (command == "new_generated_game" && code == "fallback_notification_failed")
+                    || (command == "load_generated_game" && code == "stored_scenario_invalid")
+                    || (command == "investigate"
                     && (code == "conversation_unavailable" || code == "reply_invalid"))
                     || (command == "evaluate_deduction" && (code == "deduction_unavailable" || code == "deduction_invalid"))
                     || (command == "transcribe" && (code == "invalid_audio" || code == "stt_unavailable"
@@ -753,7 +966,18 @@ namespace VoiceMystery
                 return new SessionResponse(null, null, voice: new VoiceStatus(
                     ReadVoiceProvider(voice["stt"], "openai"), ReadVoiceProvider(voice["tts"], "elevenlabs")));
             }
-            if (command == "shutdown")
+            if (command == "get_hint")
+            {
+                Require(current != null && current.Phase == "INVESTIGATING"
+                    && Text(outer["session_id"]) == current.Id && Number(outer["state_version"]) == current.Version);
+                var hint = Object(payload, "kind", "text");
+                string kind = Text(hint["kind"]);
+                string text = Text(hint["text"]);
+                Require((kind == "specific" || kind == "general") && !String.IsNullOrWhiteSpace(text)
+                    && TextWithinLimit(text, 256) && !Array.Exists(text.ToCharArray(), Char.IsControl));
+                return new SessionResponse(null, text);
+            }
+            if (command == "shutdown" || command == "cancel_game_start" || command == "acknowledge_fallback")
             {
                 Require(IsType(outer["session_id"], "null") && IsType(outer["state_version"], "null"));
                 Object(payload);
@@ -873,7 +1097,11 @@ namespace VoiceMystery
             var character = Object(state["character"], "id", "name", "role", "portrait_asset_id");
             var publicCharacter = new PublicCharacter(Text(character["id"]), Text(character["name"]),
                 Text(character["role"]), Text(character["portrait_asset_id"]));
-            Text(state["scenario_id"]);
+            string scenarioId = Text(state["scenario_id"]);
+            Require(System.Text.RegularExpressions.Regex.IsMatch(scenarioId, @"\ACASE-[0-9]{3}\z")
+                && scenarioId != "CASE-000");
+            if (current != null && current.ScenarioId != null)
+                Require(scenarioId == current.ScenarioId);
             string backgroundAssetId = Text(state["background_asset_id"]);
             int turnCount = Number(state["turn_count"]);
             Require(turnCount >= 0);
@@ -886,8 +1114,10 @@ namespace VoiceMystery
             Guid sessionGuid;
             Require(Guid.TryParseExact(id, "D", out sessionGuid) && id[14] == '4'
                 && id == Text(outer["session_id"]) && version == Number(outer["state_version"]));
-            if (command == "new_game")
-                Require(phase == "BRIEFING" && version == 0);
+            if (IsStart(command))
+                Require(current == null && phase == "BRIEFING" && version == 0 && turnCount == 0
+                    && (command != "new_game" || scenarioId == "CASE-001")
+                    && (command != "load_generated_game" || scenarioId != "CASE-001"));
             else
             {
                 Require(current != null && id == current.Id);
@@ -944,7 +1174,7 @@ namespace VoiceMystery
             }
             Require(phase == "INVESTIGATING" || clues.Count == 0);
             var snapshot = new PublicSession(id, version, turnCount, phase, Text(state["title"]), Text(state["public_overview"]),
-                Text(state["location"]), backgroundAssetId, expressionId, publicCharacter, clues.AsReadOnly());
+                Text(state["location"]), backgroundAssetId, expressionId, publicCharacter, clues.AsReadOnly(), scenarioId);
             return new SessionResponse(snapshot, replyText, proposalId: deductionProposal,
                 interpretation: interpretation, score: score, ending: ending);
         }

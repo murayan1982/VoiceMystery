@@ -233,6 +233,12 @@ VM-6k受入証跡。固定・生成事件に共通の get_hint は、現在の�
 
 実モデルによる自然な質問の意図認識、ヒントの意味的安全性の完全保証、人間による有用性評価は未検証。WPF画面・IPC・音声連携と定義語句に適合しない事件での具体的ヒントの改善は後続に残す。正式受入は62/83件（74.7%）。Phase 6は11/12件（91.7%）で継続中。VM-6lはREADY / NOT_AUTHORIZED、Phase 7以降はNOT_STARTED。
 
+VM-6lの内部工程。VM-6l-P1はACCEPTED / CLOSED、VM-6l-P1-IはCOMPLETED / ACCEPTED / CLOSED。CORRECTIVE-R1はACCEPTED / CLOSED、FINDING-01はRESOLVED / CLOSED。追加修正要求は0件。固定・生成・保存済み事件の開始、取消、通知付きフォールバック、ヒント、事件切替を通常UIとIPCに接続した。確定要求の再送では同一応答を照合し、状態の二重更新を防ぐ。
+
+受入済み証跡は初回受入条件13/13 PASS、R1受入条件8/8 PASS、Python通常回帰471/471 PASS、Python独立関連試験87/87 PASS、C#通常回帰49/49 PASS、隔離Fake接続6/6 PASS、確定再送試験4/4 PASS、WPFビルドPASS、FW検証は受入済み。各区分は別集計。独立レビューではC#・WPFの実行試験を実施していない。実モデル・実API・人間による実機プレイは未検証。
+
+内部工程は正式タスク数に加算しない。正式受入62/83件（74.7%）、Phase 6は11/12件（91.7%）で継続中。VM-6l-P2はREADY / NOT_AUTHORIZED、VM-6l-P3とPhase 7以降はNOT_STARTED。VM-6c-OBS-01はRESOLVED / CLOSED、M01-OBS-01・02は継続管理。AC-M03-07はNOT_RUN / DEFERREDを維持し、VM-7fで実施、VM-7kで結果を確認する。
+
 ## Phase 6-M — FW v6.1.1移行（COMPLETED / ACCEPTED / CLOSED）
 
 VM-6M-01〜04は既存83タスクの集計外で別枠管理し、移行完了時の正式受入は54/83件（65.1%）だった。移行条件は7/8 PASS、承認済み延期1件。
