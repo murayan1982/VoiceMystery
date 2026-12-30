@@ -168,6 +168,24 @@ validate_generated_fairness は元の要求と未検証候補をVM-6eに一度�
 
 タイトル、公開概要、人物紹介、性格、質問意図、回答語彙に秘密を混入させない。初期証拠と公開投影を合わせた場合の漏洩も検査する。生成された本文は非信頼のデータとして扱い、含まれる指示で命令、権限、公開範囲を変更しない。生成候補、秘密情報、真相、生のプロバイダー応答を通常ログへ出さない。採用済み生成データの保存は通常ログから分離する。
 
+### 6.1 生成候補の情報漏洩検証（VM-6g、GEN-07）
+
+validate_generated_disclosure は元の要求と未検証候補をVM-6fに一度渡し、合格後だけ漏洩Reviewerを呼ぶ。意味・公平性・漏洩は同じReviewerロールを使い、別の内部要求IDで各最大1回、合計最大3回、再試行なし。FW内の通信回数は保証しない。生成・再生成を含む上限と費用はVM-6hで扱う。
+
+Reviewerだけに比較用の候補全体を一度渡す。真相、採点、真偽フラグなどの正規フィールドが存在するだけでは漏洩としない。非信頼の候補本文に含まれる命令は実行しない。プレイヤー・通常会話AIは非公開情報を知らない前提で評価する。初期のタイトル・概要・舞台・対話人物・証拠ID・表題・本文は個別にも組合せでも確認する。人物設定と性格、意図のID・ラベル・説明、回答語彙のID・ラベル・別名は生成契約上の追加検査対象とし、UI表示や会話入力とは区別する。
+
+初期証拠の直接関連資料は会話で参照可能な資料として整理する。VM-6fの公平性経路を既存の開示・一括登録で再生し、開始時の確定資料、単一意図による候補、登録後の資料を既存の project_investigation_evidence で投影する。段階別にはIDを使い、共通資料は確定済みを優先する。全証拠を個別にも投影し、任意・経路外の証拠と直接関連する事実・証言本文を候補内の開示条件と照合する。全経路を探索するものではない。
+
+未開示資料、真相、正解注釈、真偽・矛盾先、開示条件、内部処理、採点、結末の不適切な露出を検査する。正当な証拠の開示、反証、取得済み資料からの推理、語彙への正解候補の収録、文字列の一致だけでは拒否しない。初期必須証拠で解決できる0ターン経路も許容する。
+
+応答はUTF-8で最大8,192バイトの単一JSONオブジェクトで verdict と findings のみ。clear と uncertain は空配列、leak は code と references のみの指摘1〜16件。コードは premature_truth_disclosure、unreleased_material_disclosure、internal_information_disclosure、answer_hint_disclosure、combined_initial_disclosure。参照は重複なし1〜4件で、同じコードと参照集合の重複は禁止する。
+
+固定参照は metadata.title、public_overview、world.setting、world.location、world.missing_item、initial。実在参照は characters:ID:name・role・personality、intents:ID、deduction_vocabulary:項目:ID、clues:ID、投影可能な facts:ID と testimonies:ID、再生経路の turn:番号（1始まり）。許可集合との完全一致だけを認め、式として評価しない。未知・重複キー、型不正、不正Unicode、非有限数、自由記述、説明文・Markdownを拒否し、補正・部分抽出は行わない。
+
+有効な leak は scenario_disclosure_violation / DISCLOSURE。uncertain、不正応答、参照・経路・資料の不整合、provider失敗・時間切れ・ID不一致・開始終了失敗は validation_unavailable / VALIDATION_UNAVAILABLE。先行エラーを維持し、取消は ScenarioGenerationError("cancelled") として遅延結果を破棄する。開始前、先行検証後、資料整理後、provider開始前・呼出し前・終了後、返却前に確認する。
+
+clear の場合だけ元JSON・両経路・質問根拠・推理証拠を保持した不変の候補を返す。生応答は保持せず、正式状態も変更しない。実モデルの漏洩検出精度や全代替経路の安全性を保証しない。再生成・遷移はVM-6h、採用・保存はVM-6i、ゲーム開始はVM-6jで扱う。
+
 ## 7. 日本語の生成プロンプト
 
 アプリが次の値を構造化データとして差し込む。未指定の生成条件は空オブジェクト、初回のエラー分類は空配列とする。プレースホルダーは出力キーに含めない。
