@@ -18,6 +18,7 @@ from game.disclosure_rules import select_disclosure_candidates
 from game.investigation_context import PreparedInvestigation, finalize_reply_text, project_investigation_evidence
 from game.scenario_generation import ScenarioGenerationError, ScenarioGenerationRequest
 from game.scenario_generation_pipeline import FallbackOutcome
+from game.scenario_hint import ScenarioHint, build_hint
 from game.scenario_store import AdoptedScenario, ScenarioStore
 from game.scenario_schema import DEDUCTION_FIELDS, JsonValue
 from game.scenario_validation import load_validated_scenario, parse_validated_scenario
@@ -354,6 +355,11 @@ class GameSessionManager:
             self._session = session
             self._pending_start = None
 
+    def _require_current(self, current: _Session) -> None:
+        """Check the exact snapshot under the session lock, including pending proposals."""
+        if self._require_session(current.session_id) is not current:
+            raise GameSessionError("state_conflict")
+
     def _commit_update(self, current: _Session, updated: _Session | None) -> None:
         """Publish only from the exact snapshot used to prepare the change.
 
@@ -361,8 +367,7 @@ class GameSessionManager:
         identity check and assignment together, outside projection and I/O.
         """
         with self._start_lock:
-            if self._require_session(current.session_id) is not current:
-                raise GameSessionError("state_conflict")
+            self._require_current(current)
             if updated is None:
                 self._supersede_start()
             self._session = updated
@@ -555,6 +560,16 @@ class GameSessionManager:
         return PreparedInvestigation(
             current.session_id, current.state_version, question, reply, candidates, interaction_style,
         )
+
+    def get_hint(self, session_id: str, expected_state_version: int) -> ScenarioHint:
+        """Return a read-only hint only while the original investigation is current."""
+        with self._start_lock:
+            current = self._require_transition(session_id, expected_state_version, ("INVESTIGATING",))
+            self._require_no_pending(current)
+        hint = build_hint(current.scenario, current.clue_state)
+        with self._start_lock:
+            self._require_current(current)
+            return hint
 
     def investigation_input(
         self, session_id: str, expected_state_version: int,
