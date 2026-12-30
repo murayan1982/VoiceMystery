@@ -17,7 +17,9 @@ from game.scenario_generation import (
     ScenarioGenerationError, ScenarioGenerationRequest, UnvalidatedScenarioCandidate, ValidationCategory,
 )
 from game.scenario_reachability import ReachabilityRoute
-from game.scenario_semantic_review import _check_cancelled, _unique_object, _unavailable
+from game.scenario_semantic_review import (
+    _ReviewReferenceError, _check_cancelled, _invalid_response, _unique_object, _unavailable,
+)
 
 _CODES = (
     "premature_truth_disclosure", "unreleased_material_disclosure", "internal_information_disclosure",
@@ -140,10 +142,10 @@ def _verdict(text: str, allowed: set[str]) -> str:
         if code not in _CODES or not isinstance(refs, list) or not 1 <= len(refs) <= 4:
             raise ValueError
         if any(not isinstance(ref, str) or ref not in allowed for ref in refs):
-            raise ValueError
+            raise _ReviewReferenceError
         key = (code, frozenset(refs))
         if len(key[1]) != len(refs) or key in seen:
-            raise ValueError
+            raise _ReviewReferenceError
         seen.add(key)
     return verdict
 
@@ -179,22 +181,22 @@ def validate_generated_disclosure(
                 result = provider.generate(review)
     except Exception:
         _check_cancelled(cancelled)
-        raise _unavailable() from None
+        raise _unavailable("provider_error") from None
     _check_cancelled(cancelled)
     if not isinstance(result, ProviderResult) or result.request_id != review.request_id:
-        raise _unavailable()
+        raise _unavailable("provider_error")
     if result.status is ResultStatus.CANCELLED:
         raise ScenarioGenerationError("cancelled")
     if result.status is not ResultStatus.SUCCESS:
-        raise _unavailable()
+        raise _unavailable("provider_error")
     try:
         verdict = _verdict(result.value, allowed)
-    except Exception:
-        raise _unavailable() from None
+    except Exception as error:
+        raise _invalid_response(error) from None
     if verdict == "leak":
         raise GeneratedScenarioValidationError("scenario_disclosure_violation", ValidationCategory.DISCLOSURE)
     if verdict != "clear":
-        raise _unavailable()
+        raise _unavailable("uncertain")
     accepted = DisclosureValidatedScenarioCandidate(
         validated.request_id, validated.case_id, validated.raw_json, validated.route,
         validated.fairness_route, validated.evidence, validated.question_bases,

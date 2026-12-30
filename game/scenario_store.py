@@ -152,6 +152,7 @@ class ScenarioStore:
         open_provider: Callable[[], AbstractContextManager[LLMProvider]],
         *,
         cancelled: Event | None = None,
+        observe: Callable | None = None,
     ) -> AdoptedScenario | FallbackOutcome:
         """Reserve an ID, validate the direct outcome and publish its manifest last."""
         _check_cancelled(cancelled)
@@ -169,7 +170,7 @@ class ScenarioStore:
         try:
             parent = ScenarioGenerationRequest(inputs.request_id, directory.name, inputs.conditions)
             _check_cancelled(cancelled)
-            outcome = run_scenario_generation(parent, open_provider, cancelled=cancelled)
+            outcome = run_scenario_generation(parent, open_provider, cancelled=cancelled, observe=observe)
             _check_cancelled(cancelled)
             if type(outcome) is FallbackOutcome:
                 if outcome.parent_request_id != parent.request_id:

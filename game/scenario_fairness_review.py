@@ -18,7 +18,8 @@ from game.scenario_generation import (
 from game.scenario_reachability import ReachabilityRoute, ReachabilityStep
 from game.scenario_schema import DEDUCTION_FIELDS
 from game.scenario_semantic_review import (
-    SemanticValidatedScenarioCandidate, _check_cancelled, _unique_object, _unavailable,
+    SemanticValidatedScenarioCandidate, _ReviewReferenceError, _check_cancelled, _invalid_response,
+    _unique_object, _unavailable,
     validate_generated_semantics,
 )
 
@@ -91,9 +92,9 @@ def _ids(value: Any, allowed: set[str], limit: int) -> tuple[str, ...]:
     if not isinstance(value, list) or not 1 <= len(value) <= limit:
         raise ValueError
     if any(not isinstance(item, str) or item not in allowed for item in value):
-        raise ValueError
+        raise _ReviewReferenceError
     if len(set(value)) != len(value):
-        raise ValueError
+        raise _ReviewReferenceError
     return tuple(value)
 
 
@@ -121,7 +122,7 @@ def _response(text: str, scenario: dict) -> dict:
         finding = _object(item, {"code", "target"})
         code, target = finding["code"], finding["target"]
         if code not in _CODES or not isinstance(target, str) or target not in targets or (code, target) in seen:
-            raise ValueError
+            raise _ReviewReferenceError
         seen.add((code, target))
     return data
 
@@ -136,7 +137,7 @@ def _replay(scenario: dict, initial: tuple[str, ...], turns: list) -> tuple[Reac
         turn = _object(item, {"intent_id", "basis"})
         intent = turn["intent_id"]
         if not isinstance(intent, str) or intent not in intents:
-            raise ValueError
+            raise _ReviewReferenceError
         available = public | {f"clues:{key}" for key in state.discovered_clue_ids}
         bases.append(_ids(turn["basis"], available, 4))
         clues = select_disclosure_candidates(scenario, state, (intent,))
@@ -159,7 +160,7 @@ def _evidence(scenario: dict, state: ClueState, deductions: dict) -> tuple[tuple
         answer = _object(deductions[key], {"answer_id", "clue_ids"})
         vocabulary = {option["id"] for option in scenario["deduction_vocabulary"][key]}
         if answer["answer_id"] != scenario["truth"][f"{key}_id"] or answer["answer_id"] not in vocabulary:
-            raise ValueError
+            raise _ReviewReferenceError
         allowed = acquired.intersection(scenario["deduction_rules"][key]["evidence_clue_ids"])
         evidence.append((key, _ids(answer["clue_ids"], allowed, 5)))
     return tuple(evidence)
@@ -192,27 +193,27 @@ def validate_generated_fairness(
                 result = provider.generate(review)
     except Exception:
         _check_cancelled(cancelled)
-        raise _unavailable() from None
+        raise _unavailable("provider_error") from None
     _check_cancelled(cancelled)
     if not isinstance(result, ProviderResult) or result.request_id != review.request_id:
-        raise _unavailable()
+        raise _unavailable("provider_error")
     if result.status is ResultStatus.CANCELLED:
         raise ScenarioGenerationError("cancelled")
     if result.status is not ResultStatus.SUCCESS:
-        raise _unavailable()
+        raise _unavailable("provider_error")
     try:
         data = _response(result.value, scenario)
         if data["verdict"] == "fair":
             route, bases, state = _replay(scenario, validated.route.initial_clue_ids, data["route"])
             evidence = _evidence(scenario, state, data["deductions"])
-    except Exception:
+    except Exception as error:
         _check_cancelled(cancelled)
-        raise _unavailable() from None
+        raise _invalid_response(error) from None
     _check_cancelled(cancelled)
     if data["verdict"] == "unfair":
         raise GeneratedScenarioValidationError("fairness_violation", ValidationCategory.FAIRNESS)
     if data["verdict"] == "uncertain":
-        raise _unavailable()
+        raise _unavailable("uncertain")
     accepted = FairnessValidatedScenarioCandidate(
         validated.request_id, validated.case_id, validated.raw_json, validated.route, route, evidence, bases,
     )

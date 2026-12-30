@@ -31,7 +31,8 @@ _REACHABILITY_CODES = frozenset({
 class GeneratedScenarioValidationError(ValueError):
     """A fixed validation code and its category, without candidate content."""
 
-    def __init__(self, code: str, category: ValidationCategory) -> None:
+    def __init__(self, code: str, category: ValidationCategory, *, review_result: str | None = None) -> None:
+        self.review_result = review_result
         self.code = code
         self.category = category
         super().__init__(code)
@@ -62,6 +63,16 @@ class ReachabilityValidatedScenarioCandidate:
     def scenario_data(self) -> dict[str, JsonValue]:
         """Reconstruct independent data without certifying reachability."""
         return _parse(self.raw_json)
+
+
+def diagnostic_code(code: str) -> str:
+    """Only emit known codes, even if an injected validator supplies arbitrary text."""
+    if code in _STRUCTURE_CODES | _REFERENCE_CODES | _REACHABILITY_CODES or code in {
+        "invalid_generation_request", "invalid_generation_candidate", "request_mismatch",
+        "semantic_inconsistency", "fairness_violation", "scenario_disclosure_violation", "validation_unavailable",
+    }:
+        return code
+    return "validation_unavailable"
 
 
 def _failure(code: str) -> GeneratedScenarioValidationError:

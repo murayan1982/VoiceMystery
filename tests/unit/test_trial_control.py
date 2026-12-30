@@ -268,6 +268,26 @@ class TrialIPCIntegrationTests(unittest.TestCase):
         rows = [json.loads(line) for line in self.log.getvalue().splitlines()]
         self.assertEqual([row["trial"] for row in rows if row["event"] == "finished"], [1, 2, 2, 2, 2])
         self.assertEqual(rows[-1]["case_id"], "CASE-002")
+        checks = [row for row in rows if row["event"] == "validation"]
+        self.assertEqual((checks[1]["trial"], checks[1]["stage"], checks[1]["code"], checks[1]["action"]),
+                         (1, "structure", "invalid_json", "retry"))
+        self.assertEqual([row["stage"] for row in checks if row["trial"] == 2],
+                         ["generation", "structure", "references_assets_constraints", "reachability",
+                          "semantic", "fairness", "disclosure"])
+        self.assertEqual([row["reviewer"] for row in checks[-3:]], ["accepted"] * 3)
+        self.assertNotIn("fixture-secret", self.log.getvalue())
+        self.assertNotIn("truth", self.log.getvalue())
+        self.assertNotIn("ask_key_record", self.log.getvalue())
+
+    def test_diagnostic_failure_stops_before_review(self):
+        fake = _provider()
+        self.setup_controller(fake)
+        with patch.object(self.trial, "validation", side_effect=OSError("fixture-secret")):
+            self.assertIsNone(self.send("new_generated_game", {"conditions": {}}))
+            self.assertEqual(self.terminal()["payload"]["code"], "cancelled")
+        self.assertEqual(fake.call_count, 1)
+        self.assertTrue(self.trial.stopped)
+        self.assertTrue(self.events.empty())
         self.assertNotIn("fixture-secret", self.log.getvalue())
 
     def test_provider_failure_stops_before_retry_or_fallback(self):
@@ -303,6 +323,8 @@ class TrialIPCIntegrationTests(unittest.TestCase):
         self.assertIsNone(self.send("new_generated_game", {"conditions": {}}))
         self.assertEqual(self.terminal()["payload"]["code"], "cancelled")
         self.assertEqual([call.role for call in fake.calls], [GEN, REVIEW])
+        last = json.loads(self.log.getvalue().splitlines()[-1])
+        self.assertEqual((last["stage"], last["reviewer"], last["action"]), ("semantic", "provider_error", "stop"))
         self.assertEqual(self.send("new_generated_game", {"conditions": {}}, "next")["payload"]["code"], "cancelled")
 
     def test_exhausted_quality_retries_do_not_start_fixed_case(self):
@@ -312,6 +334,9 @@ class TrialIPCIntegrationTests(unittest.TestCase):
         self.assertEqual(self.terminal()["payload"]["code"], "cancelled")
         self.assertEqual(fake.call_count, 4)
         self.assertTrue(self.trial.stopped)
+        rows = [json.loads(line) for line in self.log.getvalue().splitlines()]
+        self.assertEqual(rows[-2]["action"], "exhausted")
+        self.assertEqual(rows[-1]["reason"], "generation_exhausted")
         self.assertTrue(self.events.empty())
 
     def test_p3_cancellation_waits_for_terminal_result(self):

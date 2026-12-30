@@ -385,6 +385,7 @@ class _Controller:
             def work():
                 return self.manager.new_generated_game(
                     request_id, payload["conditions"], provider, notify, cancelled=start.cancelled,
+                    observe=self.trial.validation if self.trial is not None else None,
                 )
         else:
             def work():

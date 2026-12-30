@@ -86,10 +86,10 @@ def _verdict(text: str, allowed: set[str]) -> str:
         if code not in _CODES or not isinstance(refs, list) or not 1 <= len(refs) <= 4:
             raise ValueError
         if any(not isinstance(ref, str) or ref not in allowed for ref in refs):
-            raise ValueError
+            raise _ReviewReferenceError
         key = (code, frozenset(refs))
         if len(key[1]) != len(refs) or key in seen:
-            raise ValueError
+            raise _ReviewReferenceError
         seen.add(key)
     return verdict
 
@@ -99,8 +99,22 @@ def _check_cancelled(cancelled: Event | None) -> None:
         raise ScenarioGenerationError("cancelled")
 
 
-def _unavailable() -> GeneratedScenarioValidationError:
-    return GeneratedScenarioValidationError("validation_unavailable", ValidationCategory.VALIDATION_UNAVAILABLE)
+class _ReviewReferenceError(ValueError):
+    """A response referred to an identifier outside the permitted set."""
+
+
+def _unavailable(result: str | None = None) -> GeneratedScenarioValidationError:
+    return GeneratedScenarioValidationError(
+        "validation_unavailable", ValidationCategory.VALIDATION_UNAVAILABLE, review_result=result,
+    )
+
+
+def _invalid_response(error: Exception) -> GeneratedScenarioValidationError:
+    if isinstance(error, (json.JSONDecodeError, RecursionError)):
+        return _unavailable("invalid_json")
+    if isinstance(error, _ReviewReferenceError):
+        return _unavailable("invalid_reference")
+    return _unavailable("invalid_schema")
 
 
 def validate_generated_semantics(
@@ -131,22 +145,22 @@ def validate_generated_semantics(
                 result = provider.generate(review)
     except Exception:
         _check_cancelled(cancelled)
-        raise _unavailable() from None
+        raise _unavailable("provider_error") from None
     _check_cancelled(cancelled)
     if not isinstance(result, ProviderResult) or result.request_id != review.request_id:
-        raise _unavailable()
+        raise _unavailable("provider_error")
     if result.status is ResultStatus.CANCELLED:
         raise ScenarioGenerationError("cancelled")
     if result.status is not ResultStatus.SUCCESS:
-        raise _unavailable()
+        raise _unavailable("provider_error")
     try:
         verdict = _verdict(result.value, allowed)
-    except Exception:
-        raise _unavailable() from None
+    except Exception as error:
+        raise _invalid_response(error) from None
     if verdict == "inconsistent":
         raise GeneratedScenarioValidationError("semantic_inconsistency", ValidationCategory.SEMANTIC_CONSISTENCY)
     if verdict != "consistent":
-        raise _unavailable()
+        raise _unavailable("uncertain")
     accepted = SemanticValidatedScenarioCandidate(
         validated.request_id, validated.case_id, validated.raw_json, validated.route,
     )

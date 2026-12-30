@@ -9,7 +9,7 @@ from typing import Literal
 from uuid import uuid4
 
 from bridge.provider_contract import LLMProvider, LLMRequest, LLMRole, ProviderResult
-from game.generated_scenario_validation import GeneratedScenarioValidationError
+from game.generated_scenario_validation import GeneratedScenarioValidationError, diagnostic_code
 from game.scenario_disclosure_review import DisclosureValidatedScenarioCandidate, validate_generated_disclosure
 from game.scenario_generation import (
     MAX_CANDIDATE_BYTES, ScenarioGenerationError, ScenarioGenerationRequest, ValidationCategory,
@@ -75,12 +75,70 @@ class _Calls:
     blocked: bool = False
 
 
+_REVIEW_STAGES = ("semantic", "fairness", "disclosure")
+_REVIEW_CATEGORIES = (ValidationCategory.SEMANTIC_CONSISTENCY, ValidationCategory.FAIRNESS,
+                      ValidationCategory.DISCLOSURE)
+
+
 @dataclass(slots=True)
 class _Attempt:
     calls: _Calls
     cancelled: Event | None
+    number: int
+    observe: Callable | None
     generated: bool = False
     reviews: int = 0
+
+    def record(self, stage, result, *, category=None, code=None, reviewer=None, action=None):
+        if self.observe is not None:
+            try:
+                self.observe(trial=self.number, stage=stage, result=result, category=category,
+                             code=code, reviewer=reviewer, action=action)
+            except Exception:
+                # A failed diagnostic must never become a retryable provider failure.
+                self.calls.blocked = True
+                self.observe = None
+                if self.cancelled is not None:
+                    self.cancelled.set()
+                    raise ScenarioGenerationError("cancelled") from None
+                raise ScenarioGenerationError("generation_unavailable") from None
+
+    def review_started(self):
+        # The existing review chain only requests the next review after the preceding checks pass.
+        if self.reviews == 0:
+            for stage in ("generation", "structure", "references_assets_constraints", "reachability"):
+                self.record(stage, "pass")
+        else:
+            self.record(_REVIEW_STAGES[self.reviews - 1], "pass", reviewer="accepted")
+
+    def failed(self, error, category, action):
+        if isinstance(error, ScenarioGenerationError):
+            code = error.code if error.code in _GENERATION_ERRORS or error.code == "cancelled" else "generation_unavailable"
+        else:
+            code = diagnostic_code(error.code)
+        stage = category.value if category is not None else "generation"
+        reviewer = None
+        if self.reviews:
+            stage = _REVIEW_STAGES[self.reviews - 1]
+            if code == "cancelled":
+                reviewer = "cancelled"
+            elif category in _REVIEW_CATEGORIES:
+                reviewer = "rejected"
+            else:
+                reason = getattr(error, "review_result", None)
+                if reason in ("uncertain", "invalid_json", "invalid_schema", "invalid_reference", "provider_error"):
+                    reviewer = reason
+        elif isinstance(error, ScenarioGenerationError):
+            stage = "generation"
+        elif category in (ValidationCategory.STRUCTURE, ValidationCategory.REFERENCES_ASSETS_CONSTRAINTS,
+                          ValidationCategory.REACHABILITY):
+            self.record("generation", "pass")
+            if category is ValidationCategory.REACHABILITY:
+                self.record("structure", "pass")
+                self.record("references_assets_constraints", "pass")
+        self.record(stage, "cancelled" if code == "cancelled" else "fail",
+                    category=category.value if category is not None else None, code=code,
+                    reviewer=reviewer, action=action)
 
     def forward(self, provider: LLMProvider, request: LLMRequest) -> ProviderResult[str]:
         _check_cancelled(self.cancelled)
@@ -90,6 +148,7 @@ class _Attempt:
                 self.calls.generation += 1
                 return provider.generate(request)
             if request.role is LLMRole.SCENARIO_REVIEWER and self.generated and self.reviews < 3:
+                self.review_started()
                 self.reviews += 1
                 self.calls.reviews += 1
                 return provider.generate(request)
@@ -130,6 +189,7 @@ def run_scenario_generation(
     open_provider: Callable[[], AbstractContextManager[LLMProvider]],
     *,
     cancelled: Event | None = None,
+    observe: Callable | None = None,
 ) -> ScenarioGenerationOutcome:
     """Run at most four attempts. The caller owns a fresh event per request."""
     _check_cancelled(cancelled)
@@ -139,7 +199,7 @@ def run_scenario_generation(
     failures: list[ValidationCategory] = []
     for number in range(1, MAX_ATTEMPTS + 1):
         _check_cancelled(cancelled)
-        attempt = _Attempt(calls, cancelled)
+        attempt = _Attempt(calls, cancelled, number, observe)
 
         @contextmanager
         def guarded() -> Iterator[LLMProvider]:
@@ -156,26 +216,35 @@ def run_scenario_generation(
             validated = validate_generated_disclosure(trial, candidate, guarded, cancelled=cancelled)
         except ScenarioGenerationError as error:
             if error.code == "cancelled":
+                attempt.failed(error, None, "stop")
                 raise
+            failure = error
             category = _GENERATION_ERRORS.get(error.code)
         except GeneratedScenarioValidationError as error:
+            failure = error
             category = error.category
         except Exception:
             _check_cancelled(cancelled)
+            attempt.failed(ScenarioGenerationError("generation_unavailable"), None, "stop")
             raise ScenarioGenerationError("generation_unavailable") from None
         else:
             _check_cancelled(cancelled)
             if calls.blocked or validated.request_id != trial.request_id or validated.case_id != trial.case_id:
                 raise ScenarioGenerationError("generation_unavailable")
+            attempt.record("disclosure", "pass", reviewer="accepted", action="validated")
             result = GeneratedOutcome(
                 request.request_id, number, calls.generation, calls.reviews, tuple(failures), trial, validated,
             )
             _check_cancelled(cancelled)
             return result
 
-        _check_cancelled(cancelled)
+        if cancelled is not None and cancelled.is_set():
+            attempt.failed(ScenarioGenerationError("cancelled"), None, "stop")
+            _check_cancelled(cancelled)
         if calls.blocked or not isinstance(category, ValidationCategory):
+            attempt.failed(failure, category, "stop")
             raise ScenarioGenerationError("generation_unavailable")
+        attempt.failed(failure, category, "retry" if number < MAX_ATTEMPTS else "exhausted")
         failures.append(category)
 
     result = _fallback(request.request_id, calls, tuple(failures), cancelled)

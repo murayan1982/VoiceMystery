@@ -286,12 +286,13 @@ class GameSessionManager:
         notify_fallback: Callable[[str, str], bool | None],
         *,
         cancelled: Event | None = None,
+        observe: Callable | None = None,
     ) -> dict[str, JsonValue]:
         """Generate and adopt internally. Only the public briefing leaves this method."""
         inputs = ScenarioGenerationRequest(request_id, "CASE-002", conditions)
         with self._starting(cancelled, inputs.request_id) as token:
             outcome = self._store.generate_and_adopt(
-                inputs.request_id, inputs.conditions, open_provider, cancelled=token,
+                inputs.request_id, inputs.conditions, open_provider, cancelled=token, observe=observe,
             )
             return self._start_adopted(outcome, token, parent_id=inputs.request_id, notify=notify_fallback)
 

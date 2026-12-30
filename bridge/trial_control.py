@@ -45,6 +45,7 @@ class TrialControl:
         self._limit, self.remaining = _LIMITS[phase]
         self.calls = 0
         self.stopped = False
+        self._stop_reason = None
         self._cases = {}
         self.case = None
         self._cancel = None
@@ -86,6 +87,7 @@ class TrialControl:
         with self._lock:
             if not self.stopped:
                 self.stopped = True
+                self._stop_reason = reason
                 if self._cancel is not None:
                     self._cancel.set()
                 self._record("stop", reason=reason)
@@ -109,6 +111,18 @@ class TrialControl:
             self._cancel = cancelled if self.phase == "P2" else None
             self._record("case")
             return True
+
+    def validation(self, *, trial, stage, result, category, code, reviewer, action):
+        """Record only the pipeline's fixed identifiers, never the candidate or reviewer body."""
+        with self._lock:
+            if self._stream.closed:
+                return
+            if reviewer == "cancelled" and self._stop_reason in {
+                "provider_error", "incomplete", "length", "refused", "content_filter", "interrupted",
+            }:
+                reviewer = "provider_error"
+            self._record("validation", trial=trial, stage=stage, result=result, category=category,
+                         code=code, reviewer=reviewer, action=action)
 
     def started_case(self, case_id):
         with self._lock:

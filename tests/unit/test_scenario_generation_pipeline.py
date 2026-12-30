@@ -73,6 +73,53 @@ class GenerationPipelineTests(unittest.TestCase):
                 self.assertEqual(len(result.candidate.evidence), 4)
                 self.assertEqual([call.role for call in self.fake.calls], [_GENERATE, _REVIEW, _REVIEW, _REVIEW])
 
+    def test_diagnostics_preserve_validation_codes(self):
+        asset = json.loads(_fixture())
+        asset["world"]["background_asset_id"] = "bg_unknown"
+        reference = json.loads(_fixture())
+        reference["clues"][0]["fact_ids"] = ["FT-999"]
+        unreachable = json.loads(_fixture())
+        unreachable["disclosure_rules"][2]["conditions"] = {"all": [
+            {"type": "intent_matches", "intent_ids": [intent["id"]]} for intent in unreachable["intents"]
+        ]}
+        self.script([_success("{")] + [_success(_raw(data).decode()) for data in (asset, reference, unreachable)])
+        rows = []
+        outcome = run_scenario_generation(_request(), self.open_provider, observe=lambda **row: rows.append(row))
+        self.assertIsInstance(outcome, FallbackOutcome)
+        failed = [row for row in rows if row["result"] == "fail"]
+        self.assertEqual([row["trial"] for row in failed], [1, 2, 3, 4])
+        self.assertEqual([row["category"] for row in failed], [item.value for item in outcome.failures])
+        self.assertEqual([row["code"] for row in failed[:3]], ["invalid_json", "unregistered_asset", "invalid_reference"])
+        self.assertEqual(failed[-1]["stage"], "reachability")
+        self.assertEqual(failed[-1]["code"], "single_intent_route_required")
+        self.assertEqual([row["action"] for row in failed], ["retry", "retry", "retry", "exhausted"])
+        self.assertNotIn("FT-999", str(rows))
+
+    def test_review_diagnostics_distinguish_verdicts_and_invalid_responses(self):
+        for index, stage in enumerate(("semantic", "fairness", "disclosure")):
+            uncertain = {"verdict": "uncertain", "findings": []}
+            if stage == "fairness":
+                uncertain.update(route=[], deductions={})
+            invalid = {"verdict": "inconsistent" if stage == "semantic" else "leak", "findings": [
+                {"code": "fact_conflict" if stage == "semantic" else "internal_information_disclosure",
+                 "references": ["private-identifier"]},
+            ]}
+            if stage == "fairness":
+                invalid = _unfair(target="private-identifier")
+            for response, expected in ((_response(uncertain), "uncertain"), (_success("{"), "invalid_json"),
+                                       (_success('{"private":"hidden"}'), "invalid_schema"),
+                                       (_response(invalid), "invalid_reference")):
+                with self.subTest(stage=stage, expected=expected):
+                    self.script([_success(_fixture().decode())] * 2, [*_reviews()[:index], response, *_reviews()])
+                    rows = []
+                    result = run_scenario_generation(_request(), self.open_provider, observe=lambda **row: rows.append(row))
+                    self.assertEqual(result.failures, (_UNAVAILABLE,))
+                    failure = next(row for row in rows if row["result"] == "fail")
+                    self.assertEqual((failure["stage"], failure["reviewer"], failure["code"]),
+                                     (stage, expected, "validation_unavailable"))
+                    self.assertNotIn("private", str(rows))
+                    self.assertNotIn("hidden", str(rows))
+
     def test_structural_retry(self):
         self.script([_success("{"), _success(_fixture().decode())], _reviews())
         result = self.run_pipeline()
@@ -94,7 +141,12 @@ class GenerationPipelineTests(unittest.TestCase):
         self.script([_success(_fixture().decode())] * 4,
                     [inconsistent, _OK, _response(_unfair()), _OK, _response(_fair()),
                      _response(_leak("initial")), *_reviews()])
-        result = self.run_pipeline()
+        rows = []
+        result = run_scenario_generation(_request(), self.open_provider, observe=lambda **row: rows.append(row))
+        failed = [row for row in rows if row["result"] == "fail"]
+        self.assertEqual([row["reviewer"] for row in failed], ["rejected"] * 3)
+        self.assertEqual([row["code"] for row in failed],
+                         ["semantic_inconsistency", "fairness_violation", "scenario_disclosure_violation"])
         self.assert_counts(result, 4, 4, 9)
         self.assertEqual(result.failures, (ValidationCategory.SEMANTIC_CONSISTENCY,
                                            ValidationCategory.FAIRNESS, ValidationCategory.DISCLOSURE))

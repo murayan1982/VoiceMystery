@@ -105,3 +105,11 @@ VM-6lの実AI試験準備。VM-6l-P2-PREPはACCEPTED / CLOSED、VM-6l-P2-PREP-I�
 受入済み証跡はAC-PREP-01〜10が10/10 PASS、AC-PREPI-01〜11が11/11 PASS、Python通常回帰493/493 PASS、Python関連試験206/206 PASS、Python追加試験22/22 PASS、独立関連再試験148/148 PASS、静的検査PASS。C#通常回帰49/49 PASS、WPFビルドPASS、FW検証は受入済み結果を再利用。各区分は別集計とし、重複加算しない。
 
 実モデルへの接続・生成品質、実際のAPI使用量・料金・通信時間、進行中SDK通信の即時停止、人間による実機プレイ、P3の待機時間の妥当性は未検証。VM-6c-OBS-01はRESOLVED / CLOSED、M01-OBS-01・02は継続管理。AC-M03-07はNOT_RUN / DEFERREDを維持し、VM-7fで実施、VM-7kで結果を確認する。
+
+VM-6l-P2-DIAGNOSTICS-R1はCOMPLETED / ACCEPTED / CLOSED。独立レビュー合格、追加修正要求0件。試行別の検証段階・分類・エラーコード・審査結果・再生成や停止の理由を記録する診断機能を受入。VM-6l-P2-CASE-01はBLOCKED / REVIEW_REQUIRED。第1事件の診断再試験と第2事件はNOT_AUTHORIZED。VM-6l-P3とPhase 7以降はNOT_STARTED。実AI生成品質の受入は未達。正式受入62/83件（74.7%）、Phase 6は11/12件（91.7%）で継続中。
+
+AC-DIAG-01〜09は9/9 PASS。Python通常回帰496/496 PASS、関連試験194/194 PASS、追加試験3/3 PASS、独立関連再試験134/134 PASS、静的検査PASS。C#通常回帰49/49 PASS、WPFビルドPASS、FW検証は受入済み。各区分は別集計。
+
+P2管理枠は総予算$0.60、概算予約済み$0.06348825、管理残額$0.53651175。累計Generator 4回、Reviewer 1回、アプリ側5/32回、残り27回、音声API 0回、採用事件0件。実請求額は未確認。旧ログと隔離環境を保全し、管理枠の初期化を禁止する。前回試験プロセスは終了済み。継続試験枠への引継ぎ方法は別途承認待ち。
+
+第1〜4試行の個別不採用理由、実設定ファイルの過去の変更者・変更理由は不明。実モデルでの診断記録は未検証。第1事件の採用・保存・人間プレイは未達。VM-6c-OBS-01はRESOLVED / CLOSED、M01-OBS-01・02は継続管理。AC-M03-07はNOT_RUN / DEFERREDを維持し、VM-7fで実施、VM-7kで確認する。
