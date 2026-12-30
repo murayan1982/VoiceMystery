@@ -27,6 +27,7 @@ from bridge.deduction_analysis import DeductionAnalysisError, valid_answers
 from bridge.text_conversation import FrameworkTextProvider, TextConversation, TextConversationError, valid_question
 
 from bridge.provider_contract import FakeAudioRef, Mp3Audio, ResultStatus
+from bridge.trial_control import TrialControl
 from bridge.voice_audio import MAX_FRAMES, RecordingStore, validate_recording, valid_mp3
 from bridge.voice_processing import VoiceProcessor
 
@@ -225,6 +226,13 @@ def _dispatch(controller, line):
             if command in _STARTS:
                 controller.start_ids.add(request_id)
             return _error(request_id, "generation_busy")
+        if controller.trial is not None:
+            if command in ("new_game", "transcribe", "synthesize"):
+                return _error(request_id, "invalid_request")
+            if controller.trial.stopped and command in _STARTS | _GENERATION_COMMANDS:
+                return _error(request_id, "cancelled")
+            if command in _GENERATION_COMMANDS and controller.trial.phase != "P3":
+                return _error(request_id, "invalid_request")
         if command in _STARTS:
             return controller.start_game(request_id, command, payload), False
         if command == "get_hint":
@@ -284,6 +292,9 @@ def _dispatch(controller, line):
 
 def _voice_status(controller):
     """Report only allowlisted labels and status codes, without opening a provider."""
+    if getattr(controller, "trial", None) is not None:
+        return {kind: {"provider": provider, "settings": "not_configured", "availability": "execution_disabled"}
+                for kind, provider in (("stt", "openai"), ("tts", "elevenlabs"))}
     config = getattr(controller, "voice_config", _UNRESOLVED_CONFIG)
     if config is _UNRESOLVED_CONFIG:
         try:
@@ -330,7 +341,8 @@ class _Controller:
 
     def __init__(self, conversation, events, voice=None, resolve_test_audio=None, *,
                  voice_config=_UNRESOLVED_CONFIG, live_stt=False, live_tts=False,
-                 store=None, open_provider=None):
+                 store=None, open_provider=None, trial=None):
+        self.trial = trial
         self.manager = GameSessionManager(store=store)
         self.open_provider = open_provider
         self.start = None
@@ -363,16 +375,22 @@ class _Controller:
                 if (config is None or config is _UNRESOLVED_CONFIG or not config.allow_real_api
                         or os.environ.get("VOICEMYSTERY_ALLOW_REAL_API") == "0"):
                     return _error(request_id, "generation_disabled")[0]
-                provider = lambda: nullcontext(FrameworkTextProvider(config=config))
+                provider = lambda: nullcontext(FrameworkTextProvider(config=config, trial=self.trial))
+
+            def notify(code, text):
+                if self.trial is not None:
+                    return self.trial.stop("generation_exhausted")
+                return start.notify(self.events, code, text)
 
             def work():
                 return self.manager.new_generated_game(
-                    request_id, payload["conditions"], provider,
-                    lambda code, text: start.notify(self.events, code, text), cancelled=start.cancelled,
+                    request_id, payload["conditions"], provider, notify, cancelled=start.cancelled,
                 )
         else:
             def work():
                 return self.manager.load_generated_game(payload["case_id"], cancelled=start.cancelled)
+        if self.trial is not None and not self.trial.begin_case(payload.get("case_id"), start.cancelled):
+            return _error(request_id, "cancelled")[0]
         try:
             self.jobs.put_nowait((start, command, work))
         except Full:
@@ -388,6 +406,8 @@ class _Controller:
             if start.cancelled.is_set():
                 raise GameSessionError("request_conflict")
             start.cancel()
+            if self.trial is not None:
+                self.trial.stop("cancelled")
         else:
             if not start.awaiting_notice or start.answered.is_set():
                 raise GameSessionError("request_conflict")
@@ -435,6 +455,8 @@ class _Controller:
             work = audio.result
         elif command == "investigate":
             snapshot, vocabulary = self.manager.investigation_input(session_id, version)
+            if self.trial is not None and not self.trial.question():
+                return _error(request_id, "cancelled")[0]
             question, conversation = payload["text"], self.conversation
 
             def work():
@@ -528,17 +550,28 @@ class _Controller:
         if (active is None or active.request_id != request_id or
                 active.session_id != session_id or active.version != version):
             raise GameSessionError("proposal_mismatch")
+        if self.trial is not None:
+            # Acknowledge cancellation now, but let the worker deliver the terminal response.
+            if active.cancelled.is_set():
+                raise GameSessionError("proposal_mismatch")
+            active.cancelled.set()
+            self.trial.stop("cancelled")
+            return
         self.invalidate_generation()
 
     def invalidate_generation(self):
         if self.active is not None:
             active, self.active = self.active, None
             active.cancelled.set()
+            if self.trial is not None:
+                self.trial.stop("cancelled")
             if active.audio is not None:
                 active.audio.cancel()
             self.cancelled_response = _error(active.request_id, "cancelled")[0]
 
     def complete(self, generation, stage, value, code):
+        if self.trial is not None and code is not None:
+            self.trial.stop("cancelled" if code == "cancelled" else "operation_failed")
         if isinstance(generation, _Start):
             if generation is not self.start:
                 return None
@@ -550,8 +583,15 @@ class _Controller:
             # A cancel receipt can race a committed start. Only the manager's
             # terminal result determines whether the new session is visible.
             self.generation_ids.clear()
+            if self.trial is not None:
+                self.trial.started_case(value["scenario_id"])
             return _response(generation.request_id, "ok", value, value["session_id"], value["state_version"])
-        if generation is not self.active or generation.cancelled.is_set():
+        if generation is not self.active:
+            return None
+        if generation.cancelled.is_set():
+            if self.trial is not None:
+                self.active = None
+                return _error(generation.request_id, "cancelled")[0]
             return None
         self.active = None
         request_id, session_id, version = generation.request_id, generation.session_id, generation.version
@@ -605,8 +645,12 @@ class _Controller:
             result = self.manager.accept_deduction(session_id, version, value)
             return _response(request_id, "ok", result, session_id, result["state"]["state_version"])
         except GameSessionError as error:
+            if self.trial is not None:
+                self.trial.stop("operation_failed")
             return _error(request_id, error.code)[0]
         except Exception:
+            if self.trial is not None:
+                self.trial.stop("operation_failed")
             return _error(request_id, "internal_error")[0]
 
 
@@ -644,14 +688,23 @@ def _write_response(output, response):
 def main(conversation=None, *, voice=None, resolve_test_audio=None, store=None, open_provider=None):
     # The framework can redirect process-wide stdout while the controller is sending.
     output = sys.stdout.buffer
-    if conversation is None:
-        conversation = TextConversation(FrameworkTextProvider())
     try:
         config = load_config()
     except ConfigurationError:
         config = None
+    try:
+        trial = TrialControl.from_environment(os.environ, config)
+    except (ValueError, OSError):
+        return 1
+    if trial is not None and any(value is not None for value in (conversation, open_provider, voice)):
+        trial.stop("configuration")
+        trial.close()
+        return 1
+    if conversation is None:
+        provider = FrameworkTextProvider() if trial is None else FrameworkTextProvider(config=config, trial=trial)
+        conversation = TextConversation(provider)
     stt = tts = None
-    if voice is None and config is not None:
+    if trial is None and voice is None and config is not None:
         recordings = RecordingStore()
         stt = configured_stt(config, recordings)
         tts = configured_tts(config)
@@ -660,7 +713,8 @@ def main(conversation=None, *, voice=None, resolve_test_audio=None, store=None, 
             voice = VoiceProcessor(stt, tts, recordings=recordings, stop_providers=providers)
     events = Queue()
     controller = _Controller(conversation, events, voice, resolve_test_audio,
-                             store=store, open_provider=open_provider, voice_config=config, live_stt=stt is not None, live_tts=tts is not None)
+                             store=store, open_provider=open_provider, voice_config=config, trial=trial,
+                             live_stt=stt is not None, live_tts=tts is not None)
     Thread(target=_read_requests, args=(events,), daemon=True).start()
     exit_code = 0
     try:
@@ -687,6 +741,8 @@ def main(conversation=None, *, voice=None, resolve_test_audio=None, store=None, 
     finally:
         if not controller.stop():
             exit_code = 1
+        if trial is not None:
+            trial.close()
     return exit_code
 
 

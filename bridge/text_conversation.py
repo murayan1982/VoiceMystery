@@ -133,31 +133,42 @@ class TextConversation:
 class FrameworkTextProvider:
     """Use one verified public FW session for each explicitly enabled request."""
 
-    def __init__(self, *, config: Configuration | None = None) -> None:
+    def __init__(self, *, config: Configuration | None = None, trial=None) -> None:
+        self._trial = trial
         self._runtime = FrameworkRuntime()
         self._config = config
 
     def generate(self, request: LLMRequest) -> ProviderResult[str]:
         failure = ProviderResult(request.request_id, ResultStatus.PROVIDER_ERROR)
         if os.environ.get("VOICEMYSTERY_ALLOW_REAL_API") == "0":
+            if self._trial is not None:
+                self._trial.stop("disabled")
             return failure
         try:
             if self._config is None:
                 self._config = load_config(app_root=self._runtime.app_root, fw_root=self._runtime.fw_root)
+            if self._trial is not None:
+                result = self._trial.call(request, self._config, self._ask)
+                if result is None:
+                    return failure
+                return ProviderResult(request.request_id, ResultStatus.SUCCESS, result.text)
             if self._config.allow_real_api:
                 result = self._ask(request)
                 if result.is_completed and isinstance(result.text, str):
                     return ProviderResult(request.request_id, ResultStatus.SUCCESS, result.text)
         except Exception:
-            pass  # Provider failures are reported without diagnostics or credential values.
+            if self._trial is not None:
+                self._trial.stop("provider_error")
         return failure
 
-    def _ask(self, request: LLMRequest):
+    def _ask(self, request: LLMRequest, *, max_output_tokens=None):
         previous_level = logging.root.manager.disable
         logging.disable(logging.CRITICAL)
         try:
             with open(os.devnull, "w", encoding="utf-8") as sink, redirect_stdout(sink), redirect_stderr(sink):
-                with self._runtime.live_text_session(self._config, role=request.role) as session:
+                with self._runtime.live_text_session(
+                    self._config, role=request.role, max_output_tokens=max_output_tokens,
+                ) as session:
                     result = session.ask_result(request.prompt)
                     self._runtime.verify_loaded_origins()
                     return result

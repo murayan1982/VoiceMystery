@@ -239,6 +239,14 @@ VM-6lの内部工程。VM-6l-P1はACCEPTED / CLOSED、VM-6l-P1-IはCOMPLETED / A
 
 内部工程は正式タスク数に加算しない。正式受入62/83件（74.7%）、Phase 6は11/12件（91.7%）で継続中。VM-6l-P2はREADY / NOT_AUTHORIZED、VM-6l-P3とPhase 7以降はNOT_STARTED。VM-6c-OBS-01はRESOLVED / CLOSED、M01-OBS-01・02は継続管理。AC-M03-07はNOT_RUN / DEFERREDを維持し、VM-7fで実施、VM-7kで結果を確認する。
 
+VM-6lの実AI試験準備。VM-6l-P2-PREPはACCEPTED / CLOSED、VM-6l-P2-PREP-IはCOMPLETED / ACCEPTED / CLOSED。独立レビュー合格、追加修正要求0件。内部工程は正式タスク数に加算しない。正式受入62/83件（74.7%）、Phase 6は11/12件（91.7%）で継続中。VM-6l-P2はREADY / NOT_AUTHORIZED、VM-6l-P3とPhase 7以降はNOT_STARTED。
+
+承認済み試験設定はOpenAI gpt-6-luna。最大出力はシナリオ生成8,192、審査2,048、意図認識・人物会話・推理解析は各1,000トークン。呼び出し上限と管理予算はP2が32回・$0.60、P3が42回・$0.40、合計74回・$1.00。予算は概算管理値であり、実支出の厳密な上限は保証しない。正常応答で使用量が欠測の場合は予約額を維持する。同一試験で別ディレクトリや再起動による管理枠の初期化は禁止する。
+
+受入済み証跡はAC-PREP-01〜10が10/10 PASS、AC-PREPI-01〜11が11/11 PASS、Python通常回帰493/493 PASS、Python関連試験206/206 PASS、Python追加試験22/22 PASS、独立関連再試験148/148 PASS、静的検査PASS。C#通常回帰49/49 PASS、WPFビルドPASS、FW検証は受入済み結果を再利用。各区分は別集計とし、重複加算しない。
+
+実モデルへの接続・生成品質、実際のAPI使用量・料金・通信時間、進行中SDK通信の即時停止、人間による実機プレイ、P3の待機時間の妥当性は未検証。VM-6c-OBS-01はRESOLVED / CLOSED、M01-OBS-01・02は継続管理。AC-M03-07はNOT_RUN / DEFERREDを維持し、VM-7fで実施、VM-7kで結果を確認する。
+
 ## Phase 6-M — FW v6.1.1移行（COMPLETED / ACCEPTED / CLOSED）
 
 VM-6M-01〜04は既存83タスクの集計外で別枠管理し、移行完了時の正式受入は54/83件（65.1%）だった。移行条件は7/8 PASS、承認済み延期1件。

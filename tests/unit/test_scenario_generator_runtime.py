@@ -52,6 +52,35 @@ class ScenarioGeneratorRuntimeTests(unittest.TestCase):
         self.assertIn("単一JSONオブジェクトのみ", system_prompts[0])
         self.assertNotIn("deduction_rules", system_prompts[0])
 
+    def test_trial_limits_reach_only_the_luna_public_factory(self):
+        runtime = FrameworkRuntime()
+        config = _config()
+        config.model = "gpt-6-luna"
+        fw = Mock()
+        with (patch("bridge.framework_runtime.sys", _ISOLATED),
+              patch.object(runtime, "_load_framework", return_value=fw),
+              patch.object(runtime, "verify_loaded_origins"),
+              patch("socket.socket", side_effect=AssertionError("Network forbidden")) as socket):
+            for role, limit in ((LLMRole.SCENARIO_GENERATOR, 8192), (LLMRole.SCENARIO_REVIEWER, 2048),
+                                (LLMRole.INTENT_ANALYZER, 1000), (LLMRole.CHARACTER_RESPONDER, 1000),
+                                (LLMRole.DEDUCTION_ANALYZER, 1000)):
+                with self.subTest(role=role), runtime.live_text_session(config, role=role, max_output_tokens=limit):
+                    kwargs = fw.create_text_chat_session.call_args.kwargs
+                    self.assertEqual(kwargs["max_output_tokens"], limit)
+                    self.assertEqual(kwargs["model"], "gpt-6-luna")
+                    self.assertNotIn("response_mode", kwargs)
+            with runtime.live_text_session(config, role=_GENERATOR):
+                self.assertNotIn("max_output_tokens", fw.create_text_chat_session.call_args.kwargs)
+            for provider, model in (("openai", "gpt-4o-mini"), ("gemini", "fixture-model")):
+                config.framework_provider, config.model = provider, model
+                with self.assertRaises(FrameworkRuntimeError):
+                    with runtime.live_text_session(config, role=_GENERATOR, max_output_tokens=8192):
+                        self.fail("Unsupported trial settings reached the factory")
+                with runtime.live_text_session(config, role=_GENERATOR):
+                    self.assertNotIn("max_output_tokens", fw.create_text_chat_session.call_args.kwargs)
+            self.assertEqual(fw.create_text_chat_session.call_count, 8)
+            socket.assert_not_called()
+
     def test_unknown_role_and_invalid_settings_fail_before_fw(self):
         """SGR-P04, SGR-P28."""
         runtime = FrameworkRuntime()

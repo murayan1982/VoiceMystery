@@ -13,6 +13,7 @@ from types import ModuleType
 from typing import TYPE_CHECKING, Callable, Literal, Mapping, TypeVar
 
 from bridge.provider_contract import LLMRole
+from bridge.trial_control import MODEL, OUTPUT_LIMITS
 from game.investigation_context import CITATION_LIMIT
 
 if TYPE_CHECKING:
@@ -209,16 +210,18 @@ class FrameworkRuntime:
     @contextmanager
     def live_text_session(
         self, config: "Configuration", *, role: LLMRole = LLMRole.CHARACTER_RESPONDER,
+        max_output_tokens: int | None = None,
     ) -> Iterator[object]:
         """Open a short-lived public text session only with live API permission."""
         if not config.allow_real_api:
             raise FrameworkRuntimeError("real_api_disabled")
-        with self._text_session(config, role=role) as session:
+        with self._text_session(config, role=role, max_output_tokens=max_output_tokens) as session:
             yield session
 
     @contextmanager
     def _text_session(
         self, config: "Configuration", *, role: LLMRole = LLMRole.CHARACTER_RESPONDER,
+        max_output_tokens: int | None = None,
     ) -> Iterator[object]:
         """Shared public factory lifecycle, also exercised by the fenced SDK-only smoke."""
         if not sys.flags.isolated or not sys.dont_write_bytecode:
@@ -226,6 +229,12 @@ class FrameworkRuntime:
         system_prompt = _TEXT_SYSTEM_PROMPTS.get(role)
         if system_prompt is None:
             raise FrameworkRuntimeError("framework_text_role_unsupported")
+        options = {}
+        if max_output_tokens is not None:
+            if (config.framework_provider != "openai" or config.model != MODEL
+                    or type(max_output_tokens) is not int or max_output_tokens != OUTPUT_LIMITS[role]):
+                raise FrameworkRuntimeError("framework_text_trial_settings_invalid")
+            options["max_output_tokens"] = max_output_tokens
         key, credential = self._text_credential(config)
         environment = dict.fromkeys((*_CREDENTIAL_KEYS, *_FW_GUARDS), "")
         environment.update(dict.fromkeys(_FW_GUARDS, "0"))
@@ -241,7 +250,7 @@ class FrameworkRuntime:
                 session = self._safe_call(
                     lambda: fw.create_text_chat_session(
                         preset="text_chat", provider=config.framework_provider, model=config.model,
-                        project_root=root,
+                        project_root=root, **options,
                     ),
                     "framework_text_create_failed",
                 )
