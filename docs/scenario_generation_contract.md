@@ -257,6 +257,22 @@ run_scenario_generation はエラー分類が空の ScenarioGenerationRequest �
 
 不変の結果は親要求ID、試行数、生成・Reviewer・合計呼び出し数、失敗分類の履歴を保持する。generated は合格した試行要求と元JSON・経路を保持する検証済み候補を返し、試行IDを親IDに置換しない。fallback は固定事件ID、元JSON、到達経路、通知コード scenario_generation_fallback と「シナリオの生成に失敗したため、固定事件に切り替えます。」を返す。ゲーム開始前に利用者へ通知する。正式採用・保存・同一性保証はVM-6i、ゲーム開始はVM-6jで扱う。
 
+### 8.1 正式採用と保存（VM-6i、VM-F050、GEN-12）
+
+ScenarioStore.generate_and_adopt は親要求IDと部分指定条件を検証し、事件IDを内部で確保して run_scenario_generation を一度だけ呼ぶ。直接の戻り値を同じ処理で採用し、外部から候補や生成結果を渡して保存するAPIは設けない。VM-6c-OBS-01で確認された dataclasses.replace() や直接構築による型の再作成を採用根拠にしない。通常のアプリ呼び出し境界を対象とし、任意コードによる内部処理の改変は対象外とする。
+
+保存先はアプリルートの scenarios/generated/ とし、信頼された初期化時だけ別ルートを指定できる。事件名は CASE-002〜CASE-999 の空き番号を昇順に探し、ディレクトリを排他的に作成して確保する。既存ファイル、採用済み・未完了のディレクトリを飛ばし、上書きや自動修復を行わない。枯渇は case_id_exhausted。保存先の各階層と読取対象でシンボリックリンク、ジャンクション等の再解析点を拒否する。外部から削除されたIDの再利用防止台帳は設けない。
+
+生成成功時は親ID、異なる試行ID、確保ID、部分指定条件、候補の要求ID・事件IDを照合する。元JSONは bytes で最大131,072バイト。validate_generated_scenario による共通検証、metadata.id と generated の source、生成固有制約と指定条件を再確認する。不一致は scenario_identity_mismatch。保存・再読込でAIを追加呼び出ししない。フォールバックは未採用IDを回収し、CASE-001と通知情報を含む元の FallbackOutcome を返す。固定事件は保存しない。
+
+事件別ディレクトリの scenario.json に元バイト列をそのまま保存する。非公開の manifest.json はUTF-8で最大16,384バイト。version（整数1）、case_id、source（generated）、parent_request_id、trial_request_id、conditions、sha256（元バイト列のSHA-256）、size（バイト数）だけを記録する。認証情報、実設定、検証応答やログを含めない。
+
+各ファイルを一時ファイルに排他作成し、flush・fsync後に実バイトを照合する。scenario.json を先に確定し、manifest.json の原子的な公開を正式保存の確定点とする。確保前、生成前後、同一性確認後、保存前、manifest公開直前に取消を確認する。確定処理に入る前の取消や保存失敗では今回の未確定ファイルとディレクトリだけを回収する。確定後の取消で保存済み事件を削除しない。保存不能は scenario_storage_unavailable。回収不能な残留物は占有済みとして扱い、完全な電源断耐性は保証しない。
+
+ScenarioStore.load_adopted は生成IDと両ファイルの存在、サイズ上限、manifestのキー・重複・型・版、ID・source、バイト数とSHA-256を検証し、試行要求と条件で共通・生成固有制約を再確認する。不完全・不一致は stored_scenario_invalid として拒否する。SHA-256は内容変化の検出用で、両ファイルの同時悪意改変を防ぐ署名ではない。
+
+採用・再読込は事件ID、元JSON、SHA-256、親・試行IDを保持する不変の AdoptedScenario を返す。VM-6jでは検証済みの元バイト列を使用し、固定事件との区別、開始前のフォールバック通知、取消・旧要求の扱いを維持する。本工程でゲームを開始しない。
+
 ## 9. 後続タスクと受入
 
 | タスク | 既存タスク表に沿った責任範囲 |
