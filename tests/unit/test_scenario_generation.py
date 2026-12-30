@@ -109,6 +109,16 @@ class PromptTests(unittest.TestCase):
         for key, value in values.items():
             expected = expected.replace("{{" + key + "}}", value)
         self.assertEqual(prompt, expected)
+        output = prompt.split("\n\n出力は共通形式", 1)[1]
+        self.assertIn("ルート14キーを順に各1回", output)
+        self.assertIn("全体のJSON構文", output)
+        self.assertIn("末尾にカンマを置かない", output)
+        self.assertIn("Markdown、コードフェンス、説明", output)
+        example = output.split("構文例", 1)[1].splitlines()[1]
+        self.assertEqual(json.loads(example), {
+            "schema_version": "1.0", "testimonies": [], "facts": [{"id": "FT-001", "canonical_text": "記録"}],
+        })
+        self.assertEqual(set(re.findall(r"(?m)^\| `([a-z_]+)` \|", schema)), set(json.loads(_fixture("002"))))
         self.assertNotRegex(prompt, r"\{\{[^{}]+\}\}")
         self.assertEqual(len(re.findall(r"(?m)^\| \x60[a-z_]+\x60 \|", schema)), 14)
         self.assertIn("最大131,072バイト", prompt)
@@ -119,6 +129,15 @@ class PromptTests(unittest.TestCase):
         self.assertIn('world.setting は「屋敷」、world.location は「書斎」', prompt)
         self.assertIn("エレナの人物IDは elena", prompt)
         self.assertIn("非対話人物には立ち絵を指定しない", prompt)
+
+    def test_prompt_estimate_with_maximum_conditions(self):
+        from bridge.trial_control import estimate_input
+        conditions = {key: "あ" * limit for key, limit in (
+            ("missing_item", 120), ("actor", 60), ("method", 100), ("motive", 100), ("location", 100),
+        )}
+        for category in ValidationCategory:
+            request = ScenarioGenerationRequest("trial", "CASE-003", conditions, (category,))
+            self.assertLessEqual(estimate_input(_prompt(request)), 8000)
 
     def test_reads_registered_assets_by_kind(self):
         with (patch("game.scenario_assets.BACKGROUND_ASSET_IDS", frozenset({"bg_two", "bg_one"})),

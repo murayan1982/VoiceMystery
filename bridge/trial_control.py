@@ -112,7 +112,7 @@ class TrialControl:
             self._record("case")
             return True
 
-    def validation(self, *, trial, stage, result, category, code, reviewer, action):
+    def validation(self, *, trial, stage, result, category, code, reviewer, action, json_diagnostic=None):
         """Record only the pipeline's fixed identifiers, never the candidate or reviewer body."""
         with self._lock:
             if self._stream.closed:
@@ -121,8 +121,11 @@ class TrialControl:
                 "provider_error", "incomplete", "length", "refused", "content_filter", "interrupted",
             }:
                 reviewer = "provider_error"
+            details = {}
+            if code == "invalid_json" and json_diagnostic is not None:
+                details["json_diagnostic"] = json_diagnostic
             self._record("validation", trial=trial, stage=stage, result=result, category=category,
-                         code=code, reviewer=reviewer, action=action)
+                         code=code, reviewer=reviewer, action=action, **details)
 
     def started_case(self, case_id):
         with self._lock:

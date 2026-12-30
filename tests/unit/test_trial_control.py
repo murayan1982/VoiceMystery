@@ -271,6 +271,10 @@ class TrialIPCIntegrationTests(unittest.TestCase):
         checks = [row for row in rows if row["event"] == "validation"]
         self.assertEqual((checks[1]["trial"], checks[1]["stage"], checks[1]["code"], checks[1]["action"]),
                          (1, "structure", "invalid_json", "retry"))
+        self.assertEqual(checks[1]["json_diagnostic"], {
+            "kind": "expected_quoted_key", "line": 1, "column": 2, "position": 1,
+            "characters": 1, "bytes": 1, "code_fence": False, "starts_object": True, "ends_object": False,
+        })
         self.assertEqual([row["stage"] for row in checks if row["trial"] == 2],
                          ["generation", "structure", "references_assets_constraints", "reachability",
                           "semantic", "fairness", "disclosure"])
@@ -278,6 +282,20 @@ class TrialIPCIntegrationTests(unittest.TestCase):
         self.assertNotIn("fixture-secret", self.log.getvalue())
         self.assertNotIn("truth", self.log.getvalue())
         self.assertNotIn("ask_key_record", self.log.getvalue())
+
+    def test_invalid_json_log_excludes_raw_candidate(self):
+        raw = '{"fixture-secret":\n NaN}'
+        fake = FakeLLM({GEN: [_success(raw)] * 4})
+        self.setup_controller(fake)
+        self.assertIsNone(self.send("new_generated_game", {"conditions": {}}))
+        self.assertEqual(self.terminal()["payload"]["code"], "cancelled")
+        self.assertEqual(fake.call_count, 4)
+        rows = [json.loads(line) for line in self.log.getvalue().splitlines()]
+        failures = [row for row in rows if row.get("code") == "invalid_json"]
+        self.assertEqual([row["trial"] for row in failures], [1, 2, 3, 4])
+        self.assertTrue(all(row["json_diagnostic"]["kind"] == "non_finite" for row in failures))
+        self.assertNotIn("fixture-secret", self.log.getvalue())
+        self.assertNotIn("NaN", self.log.getvalue())
 
     def test_diagnostic_failure_stops_before_review(self):
         fake = _provider()

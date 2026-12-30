@@ -35,6 +35,7 @@ class ScenarioSchemaError(ValueError):
 
     def __init__(self, code: str) -> None:
         self.code = code
+        self.json_diagnostic = None
         super().__init__(_ERROR_MESSAGES[code])
 
 
@@ -287,6 +288,27 @@ def _reject_nonfinite(_: str) -> NoReturn:
     raise ScenarioSchemaError("invalid_json")
 
 
+def _json_diagnostic(text: str, byte_count: int, error: json.JSONDecodeError | None) -> dict:
+    # Never retain the decoder exception, its message, or the source document.
+    kinds = {
+        "Expecting value": "expected_value",
+        "Expecting property name enclosed in double quotes": "expected_quoted_key",
+        "Expecting ':' delimiter": "expected_colon",
+        "Expecting ',' delimiter": "expected_comma",
+        "Extra data": "extra_data",
+        "Unterminated string starting at": "unterminated_string",
+        "Invalid control character at": "control_character",
+    }
+    kind = "non_finite" if error is None else kinds.get(error.msg, "syntax_error")
+    stripped = text.strip()
+    return {
+        "kind": kind, "line": error.lineno if error else None,
+        "column": error.colno if error else None, "position": error.pos if error else None,
+        "characters": len(text), "bytes": byte_count, "code_fence": "```" in text,
+        "starts_object": stripped.startswith("{"), "ends_object": stripped.endswith("}"),
+    }
+
+
 def _check_json_depth(root: dict[str, JsonValue]) -> None:
     pending = [(root, 1)]
     while pending:
@@ -321,12 +343,17 @@ def parse_scenario(data: bytes) -> dict[str, JsonValue]:
             parse_float=lambda _: _DISALLOWED_NUMBER,
             parse_constant=_reject_nonfinite,
         )
-    except json.JSONDecodeError:
-        error = "invalid_json"
+    except json.JSONDecodeError as exc:
+        error = ScenarioSchemaError("invalid_json")
+        error.json_diagnostic = _json_diagnostic(text, len(data), exc)
+    except ScenarioSchemaError as exc:
+        if exc.code == "invalid_json":
+            exc.json_diagnostic = _json_diagnostic(text, len(data), None)
+        raise
     except RecursionError:
-        error = "invalid_structure"
+        error = ScenarioSchemaError("invalid_structure")
     if error is not None:
-        raise ScenarioSchemaError(error)
+        raise error
 
     if not isinstance(value, dict):
         _invalid_structure()

@@ -89,11 +89,12 @@ class _Attempt:
     generated: bool = False
     reviews: int = 0
 
-    def record(self, stage, result, *, category=None, code=None, reviewer=None, action=None):
+    def record(self, stage, result, *, category=None, code=None, reviewer=None, action=None,
+               json_diagnostic=None):
         if self.observe is not None:
             try:
                 self.observe(trial=self.number, stage=stage, result=result, category=category,
-                             code=code, reviewer=reviewer, action=action)
+                             code=code, reviewer=reviewer, action=action, json_diagnostic=json_diagnostic)
             except Exception:
                 # A failed diagnostic must never become a retryable provider failure.
                 self.calls.blocked = True
@@ -138,7 +139,8 @@ class _Attempt:
                 self.record("references_assets_constraints", "pass")
         self.record(stage, "cancelled" if code == "cancelled" else "fail",
                     category=category.value if category is not None else None, code=code,
-                    reviewer=reviewer, action=action)
+                    reviewer=reviewer, action=action,
+                    json_diagnostic=getattr(error, "json_diagnostic", None) if code == "invalid_json" else None)
 
     def forward(self, provider: LLMProvider, request: LLMRequest) -> ProviderResult[str]:
         _check_cancelled(self.cancelled)

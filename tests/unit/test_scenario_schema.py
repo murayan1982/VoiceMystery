@@ -185,6 +185,38 @@ class ScenarioSchemaTests(unittest.TestCase):
                 self.assertIsNone(error.__context__)
                 self.assertNotIn("private_marker", str(error))
 
+    def test_json_diagnostic_contains_only_shape_and_location(self):
+        for text, kind in (
+            ('{\n"秘密":1 "x":2}', "expected_comma"),
+            ('{"a":1,}', "expected_quoted_key"),
+            ('{"a":"未完', "unterminated_string"),
+            ('{}{}', "extra_data"),
+            ('\x60\x60\x60json\n{}\n\x60\x60\x60', "expected_value"),
+            ('{"a":NaN}', "non_finite"),
+            ('{"a":Infinity}', "non_finite"),
+            ('{"a":-Infinity}', "non_finite"),
+        ):
+            with self.subTest(kind=kind):
+                error = self.assert_code("invalid_json", text.encode())
+                diagnostic = error.json_diagnostic
+                self.assertEqual(diagnostic["kind"], kind)
+                self.assertEqual((diagnostic["characters"], diagnostic["bytes"]), (len(text), len(text.encode())))
+                self.assertEqual(diagnostic["code_fence"], "\x60\x60\x60" in text)
+                self.assertEqual(diagnostic["starts_object"], text.startswith("{"))
+                self.assertEqual(diagnostic["ends_object"], text.endswith("}"))
+                if kind == "non_finite":
+                    self.assertIsNone(diagnostic["position"])
+                    self.assertIsNone(diagnostic["line"])
+                    self.assertIsNone(diagnostic["column"])
+                else:
+                    with self.assertRaises(json.JSONDecodeError) as parsed:
+                        json.loads(text)
+                    self.assertEqual((diagnostic["line"], diagnostic["column"], diagnostic["position"]),
+                                     (parsed.exception.lineno, parsed.exception.colno, parsed.exception.pos))
+                self.assertNotIn("秘密", repr(diagnostic))
+                self.assertNotIn("未完", repr(diagnostic))
+                self.assertIsNone(error.__context__)
+
     def test_invalid_json_errors_are_input_free(self):
         invalid = (b"", b'{"private_marker":1,}', b'["bad escape \\x"]', b"{} {}", b"/*comment*/{}")
         messages = set()
@@ -202,7 +234,7 @@ class ScenarioSchemaTests(unittest.TestCase):
         nested_duplicate = base.replace(b'"source": "fixed"', b'"source": "fixed", "sourc\\u0065": "generated"')
         for data in (root_duplicate, nested_duplicate):
             with self.subTest(length=len(data)):
-                self.assert_code("duplicate_key", data)
+                self.assertIsNone(self.assert_code("duplicate_key", data).json_diagnostic)
 
     def test_unsupported_version_uses_its_own_code(self):
         scenario = _scenario()

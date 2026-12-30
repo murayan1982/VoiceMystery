@@ -255,6 +255,12 @@ P2管理枠は総予算$0.60、概算予約済み$0.06348825、管理残額$0.53
 
 第1〜4試行の個別不採用理由、実設定ファイルの過去の変更者・変更理由は不明。実モデルでの診断記録は未検証。第1事件の採用・保存・人間プレイは未達。VM-6c-OBS-01はRESOLVED / CLOSED、M01-OBS-01・02は継続管理。AC-M03-07はNOT_RUN / DEFERREDを維持し、VM-7fで実施、VM-7kで確認する。
 
+VM-6l-P2-JSON-CORRECTIVE-R1はCOMPLETED / ACCEPTED / CLOSED。OBS-01はRESOLVED / CLOSED。Generatorの出力指示とJSON構文診断を受入。契約文書のプロンプトを実装と一致させ、全文一致と構文例・14キー・出力指示を確認した。実モデルでの改善効果は未検証。
+
+AC-JSON-01〜09は9/9 PASS。Python通常回帰499/499 PASS、Codex関連試験268/268 PASS、独立関連再試験182/182 PASSは既存証跡を再利用。OBS-01対象試験20/20 PASS。各区分は別集計。C#・WPF・FWは既存受入結果を再利用。
+
+VM-6l-P2-CASE-01はBLOCKED / REVIEW_REQUIRED。診断再試験と第2事件はNOT_AUTHORIZED、P3以降はNOT_STARTED。P2累計6/32回、残り26回、累計概算予約額$0.077997375、管理残額$0.522002625、実請求額は未確認。正式受入62/83件（74.7%）、Phase 6は11/12件（91.7%）を維持する。
+
 ## Phase 6-M — FW v6.1.1移行（COMPLETED / ACCEPTED / CLOSED）
 
 VM-6M-01〜04は既存83タスクの集計外で別枠管理し、移行完了時の正式受入は54/83件（65.1%）だった。移行条件は7/8 PASS、承認済み延期1件。

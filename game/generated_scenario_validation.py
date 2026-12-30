@@ -33,6 +33,7 @@ class GeneratedScenarioValidationError(ValueError):
 
     def __init__(self, code: str, category: ValidationCategory, *, review_result: str | None = None) -> None:
         self.review_result = review_result
+        self.json_diagnostic = None
         self.code = code
         self.category = category
         super().__init__(code)
@@ -91,7 +92,10 @@ def _parse(raw_json: bytes) -> dict[str, JsonValue]:
     try:
         return parse_validated_scenario(raw_json)
     except (ScenarioSchemaError, ScenarioValidationError) as error:
-        raise _failure(error.code) from None
+        failure = _failure(error.code)
+        if isinstance(error, ScenarioSchemaError):
+            failure.json_diagnostic = error.json_diagnostic
+        raise failure from None
     except Exception:
         raise _failure("validation_unavailable") from None
 
