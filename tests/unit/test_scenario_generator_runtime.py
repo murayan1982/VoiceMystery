@@ -58,7 +58,7 @@ class ScenarioGeneratorRuntimeTests(unittest.TestCase):
         with (patch("bridge.framework_runtime.sys", _ISOLATED),
               patch.object(runtime, "_load_framework") as load):
             with self.assertRaisesRegex(FrameworkRuntimeError, "^framework_text_role_unsupported$"):
-                with runtime.live_text_session(_config(), role=LLMRole.SCENARIO_REVIEWER):
+                with runtime.live_text_session(_config(), role="unsupported_role"):
                     self.fail("unsupported role reached a session")
             for config, code in (
                 (_config(allow=False), "real_api_disabled"),

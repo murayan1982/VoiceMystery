@@ -124,6 +124,20 @@ VM-6cは、指定された文字列を正式名称として完全一致で照合
 
 成功時の内部結果は元のJSONバイト列と、初期証拠・各ターンの意図と取得証拠を順に記録した再生可能な経路を保持する。正式状態は更新しない。宣言済み意図を選択できることを前提とし、質問の自然さはVM-6f、採用時の同一性はVM-6iで検証する。
 
+### 5.1 物語の意味的整合性（VM-6e）
+
+`validate_generated_semantics` は元の生成要求と未検証候補をVM-6c・6dで検証し、合格した場合だけ独立データに復元した候補全体をReviewerに渡す。候補は非信頼データとして扱い、本文内の命令は実行しない。実設定、認証情報、他事件、プレイ履歴は入力しない。生成要求とは別の内部要求IDを使い、応答IDの一致を確認する。公開FWの短寿命セッションを使い、rawは無効。候補1件につきproviderコンテキストと呼出しは各最大1回、再試行は0回。内部通信の回数や総費用は後続工程で管理する。
+
+真相と事実、事実同士、時系列、証言の真偽と矛盾先、証拠本文と参照資料、公開概要・人物設定・結末を照合する。最終確認から聞き込み開始までの時刻と順序を確認し、最初の保管場所を正解とする。虚偽・誤認・部分的な誤りは、証言内容と `truthfulness`、`contradicts_fact_ids` が事実に照らして整合すれば許容する。事実の創作や候補の修正は禁止する。
+
+応答はUTF-8で最大8,192バイトの単一JSONオブジェクトとし、`verdict` と `findings` のみを許す。`consistent` と `uncertain` は空配列、`inconsistent` は1〜16件の指摘を要求する。各指摘は `code` と `references` のみ。コードは `truth_fact_conflict`、`fact_conflict`、`timeline_conflict`、`testimony_truthfulness_conflict`、`clue_conflict`、`narrative_conflict` に限定する。
+
+参照は1〜4件。固定参照は `metadata`、`world`、`truth`、`public_overview`、`endings` の complete・partial・unresolved、`deduction_vocabulary` の actor・method・motive・location をドットで結んだ各項目。ID付き参照は `characters`、`facts`、`testimonies`、`clues` にコロンと候補内の実在IDを続ける。許可集合との完全一致を求め、式として評価しない。未知・重複キー、重複参照、同じコードと参照集合の重複、型不正、非有限数、不正Unicode、自由記述、説明文、Markdownを拒否する。補正や部分抽出は行わない。
+
+先行エラーは維持する。有効な `inconsistent` は `semantic_inconsistency` / `SEMANTIC_CONSISTENCY`、判定不能、不正応答、ID不一致、provider失敗・時間切れ・開始終了失敗は `validation_unavailable` / `VALIDATION_UNAVAILABLE`。取消は `ScenarioGenerationError("cancelled")` とし、遅延応答を破棄する。処理開始前、先行検証後、provider開始前・呼出し前・終了後、成功返却前に確認する。通信の強制中断は保証しない。
+
+有効な `consistent` の場合だけ元JSONバイト列と到達経路を保持する不変の結果を返す。正式状態の変更・採用権限はない。AIの検出精度や矛盾の完全な排除は保証しない。別解・根拠不足・公平性はVM-6f、漏洩はVM-6g、取消後の遷移・再生成はVM-6h、同一性・採用はVM-6i、ゲーム開始はVM-6jで扱う。
+
 ## 6. 情報境界
 
 | 受け手 | 許可する情報と出力の扱い |
