@@ -90,4 +90,4 @@ requirements.mdの15項目に加え、全69要件の受入記録、クリーン�
 ## 次の作業
 FW v6.1.0で未統合だったTTS成果物の読取・削除APIは、FW v6.1.1正式版とアプリ統合試験で確認した。移行待ちは解消し、現行FWはv6.1.1に固定する。
 
-VM-6eの意味的整合性検証はCOMPLETED / ACCEPTED / CLOSED。正式受入は56/83件（67.5%）。実モデルの矛盾検出精度は未検証。次はVM-6fの推理可能性・公平性検証（READY / NOT_AUTHORIZED）。VM-6g以降はNOT_STARTED。AC-M03-07はNOT_RUN / DEFERREDとし、VM-7fで通常UIのFake実機スモークを実施し、VM-7kで結果を確認する。詳細は [タスクリスト](tasklist.md) を参照。実装・Git操作・外部APIは明示された範囲のみ。
+VM-6fの推理可能性・公平性検証はCOMPLETED / ACCEPTED / CLOSED。正式受入は57/83件（68.7%）。実モデルの矛盾検出・公平性判定の精度、質問の自然さ、別解の排除精度、人間の実機プレイは未検証。次はVM-6gの情報漏洩検証（READY / NOT_AUTHORIZED）。VM-6h以降はNOT_STARTED。AC-M03-07はNOT_RUN / DEFERREDとし、VM-7fで通常UIのFake実機スモークを実施し、VM-7kで結果を確認する。詳細は [タスクリスト](tasklist.md) を参照。実装・Git操作・外部APIは明示された範囲のみ。

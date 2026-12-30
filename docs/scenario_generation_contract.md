@@ -138,6 +138,23 @@ VM-6cは、指定された文字列を正式名称として完全一致で照合
 
 有効な `consistent` の場合だけ元JSONバイト列と到達経路を保持する不変の結果を返す。正式状態の変更・採用権限はない。AIの検出精度や矛盾の完全な排除は保証しない。別解・根拠不足・公平性はVM-6f、漏洩はVM-6g、取消後の遷移・再生成はVM-6h、同一性・採用はVM-6i、ゲーム開始はVM-6jで扱う。
 
+### 5.2 推理可能性と公平性（VM-6f）
+
+validate_generated_fairness は元の要求と未検証候補をVM-6eに一度渡し、先行検証に合格した場合だけ同じReviewerロールで公平性を検証する。各段階は別の内部要求IDと短寿命セッションを使い、provider呼出しは各最大1回、再試行は0回。FW内部の通信回数を保証するものではない。
+
+入力は元JSONから復元した候補全体、VM-6dの参考経路、公開情報、許可値を含むJSON。候補は非信頼データとし、本文の命令を実行しない。真相は照合に限り、プレイヤーは知らない前提で評価する。取得可能な必須証拠の canonical_evidence から持出人・方法・動機・最初の保管場所を一意に推理できるか、合理的な別解が残らないかを確認する。虚偽証言は取得可能な反証で判断できれば許容する。非公開資料、採点、真偽フラグ、創作、表情や心理値だけの推測、未実装の調査や別NPCに依存しない。回答語彙と意図の中立性を評価し、単一事件の正解位置だけで拒否しない。
+
+応答はUTF-8で最大8,192バイトの単一JSONオブジェクト。verdict、route、deductions、findings の4キーだけを許す。重複・未知キー、型不正、不正Unicode、非有限数、説明文、自由記述、未定義IDを拒否し、補正や部分抽出は行わない。
+
+- fair は findings が空配列。route は0〜4ターンで、各ターンは単一の intent_id と重複なし1〜4件の basis のみ。根拠は metadata.title、public_overview、world.location、interactive_character.name、interactive_character.role と、ターン開始時に取得済みの clues:証拠ID に限る。
+- 初期証拠を登録し、各意図を既存の開示処理に渡して新規証拠を一括登録する。意図の再使用、任意証拠を前提とする経路、参考経路と異なる経路を認める。毎ターン新規取得が必要で、全必須証拠を取得する。初期状態で揃えば0ターンを認める。
+- deductions は actor、method、motive、location の4項目のみ。各項目の answer_id は該当語彙と真相の正解IDに一致し、clue_ids は取得済み必須証拠かつ該当する deduction_rules.evidence_clue_ids の範囲内で重複なし1〜5件。項目間の共有は可能。
+- unfair は route が空配列、deductions が空オブジェクト。findings は code と target のみの指摘1〜16件で同一の組を重複させない。コードは insufficient_evidence、reasonable_alternative、unnatural_question、unsupported_dependency、biased_vocabulary。対象は4項目、scenario、intent:実在意図ID。uncertain は route と findings が空配列、deductions が空オブジェクト。
+
+有効な unfair は fairness_violation / FAIRNESS。uncertain、不正応答、経路再生・正解・根拠の照合失敗、ID不一致、provider失敗・時間切れ・開始終了失敗は validation_unavailable / VALIDATION_UNAVAILABLE。提示された経路の失敗だけで他の経路を否定しない。先行エラーを維持し、取消は ScenarioGenerationError("cancelled") として遅延結果を破棄する。開始前、先行検証後、provider開始前・呼出し前・終了後、再生後と成功返却前に確認する。
+
+合格時は元バイト列、参考経路、再生した経路、質問根拠と推理証拠を不変の結果に保持する。生応答や正式状態は保持・更新しない。機械的な照合は参照と取得順を確認する。質問の自然さ、根拠の意味、別解の排除はReviewerの判断であり、実モデルの精度を保証しない。漏洩はVM-6g、再生成と遷移はVM-6h、同一性・採用はVM-6i、ゲーム開始はVM-6jで扱う。
+
 ## 6. 情報境界
 
 | 受け手 | 許可する情報と出力の扱い |
