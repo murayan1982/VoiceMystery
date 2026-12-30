@@ -245,9 +245,17 @@ metadata.id は指定された事件IDを使い、CASE-001 は使わないでく
 
 ## 8. 再生成・失敗・取消
 
-シナリオ生成は初回1回と再生成最大3回の計4回まで。検証不合格・検証不能の候補は採用しない。上限に達したら利用者に通知して固定事件 CASE 001 に切り替える。固定事件の検証も不合格なら開始を拒否する。
+run_scenario_generation はエラー分類が空の ScenarioGenerationRequest を親要求として受け取る。不正な初回要求は invalid_request として拒否し、生成・再試行・フォールバックを行わない。各試行に親と異なる新しい内部IDを割り当て、事件IDと部分指定条件を維持する。試行要求で generate_scenario を1回呼び、候補を同じ要求で validate_generated_disclosure に1回渡す。VM-6c〜6gはこの経路で一度だけ検証する。
 
-手動取消では候補を破棄し、再生成と自動フォールバックを停止してタイトルへ戻る。旧要求の遅延結果は採用しない。意味検証AIを含む総API呼び出し上限とコスト制限の詳細はVM-6e〜6hで確定する。
+初回1回と再生成最大3回の計4試行まで。provider開始失敗でも試行を消費し、合格すれば直ちに終了する。検証不合格・検証不能の候補は採用しない。次の試行に渡すのは直前の ValidationCategory だけで、候補本文・生応答・内部例外は渡さない。検証エラーは既存の分類を引き継ぐ。生成時の invalid_response_type、response_too_large、empty_response、invalid_response_encoding は STRUCTURE、provider_error、timeout、invalid_provider_result は VALIDATION_UNAVAILABLE。内部契約違反、上限超過、予期しない例外は generation_unavailable で終了する。
+
+生成は試行ごとに最大1回、意味・公平性・漏洩Reviewerは各最大1回。親要求全体で provider.generate は最大16回。転送直前に計数し、呼び出し先の例外も含める。context開始回数や試行数は呼び出し数とは別に扱う。上限超過は転送せず、以後の呼び出しも停止する。FW内部の通信・再試行、トークン数、料金を保証するものではない。金額上限・成功率・所要時間の評価は試作後に確定する。
+
+手動取消は ScenarioGenerationError("cancelled") で終了する。新しい親要求ごとに独立したEventを使い、開始前、各試行前、provider呼び出し前、生成・検証後、再生成前、フォールバック前後、結果返却前に確認する。要求IDの一致したprovider取消も同様に扱う。通信の強制中断は保証しない。候補・遅延結果を破棄し、再生成と自動フォールバックを停止する。タイトルへの復帰と旧要求の排除は後続の画面統合で行う。
+
+4試行すべてが失敗し、取消がない場合だけ、アプリルートの scenarios/fixed/case_001.json をAIなしで検証する。サイズ上限131,072バイト、共通検証、metadata.id が CASE-001、metadata.source が fixed、実ターン到達性を確認する。生成固有制約や部分指定との一致は要求しない。欠落や検証失敗は fallback_unavailable とし、開始を拒否する。
+
+不変の結果は親要求ID、試行数、生成・Reviewer・合計呼び出し数、失敗分類の履歴を保持する。generated は合格した試行要求と元JSON・経路を保持する検証済み候補を返し、試行IDを親IDに置換しない。fallback は固定事件ID、元JSON、到達経路、通知コード scenario_generation_fallback と「シナリオの生成に失敗したため、固定事件に切り替えます。」を返す。ゲーム開始前に利用者へ通知する。正式採用・保存・同一性保証はVM-6i、ゲーム開始はVM-6jで扱う。
 
 ## 9. 後続タスクと受入
 
