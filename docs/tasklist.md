@@ -300,6 +300,33 @@ OpenAIの未指定・空白時は `gpt-6-luna`、明示指定は旧IDも保持�
 
 受入記録を同期し、Phase 6-Mを閉じる。M01-OBS-01（P1/R1の正式受入証跡未確認）、M01-OBS-02（SDK生成スモーク未実施）、VM-6c-OBS-01（生成候補の同一性保証、VM-6i）を移行時の継続事項とした。移行完了時はVM-6dがREADY / NOT_AUTHORIZED、VM-6e以降がNOT_STARTEDだった。
 
+## Phase 6-N — FW v6.2.0移行（別枠・進行中、2/5件（40%））
+
+VM-6lの再開準備として管理し、既存83タスクの集計には加算しない。正式受入62/83件（74.7%）、Phase 6は11/12件（91.7%）を維持する。Phase 6-Mは受入・閉鎖済み。
+
+| 工程 | 状態 | 受入・着手条件 |
+|---|---|---|
+| VM-6N-01 移行調査 | ACCEPTED / CLOSED | 独立レビュー AC-6N01-01〜10 は10/10 PASS |
+| VM-6N-02 正式受入同期 | ACCEPTED / CLOSED | 独立レビュー AC-6N02-01〜05 は5/5 PASS |
+| VM-6N-03 FW接続・依存固定 | READY / NOT_AUTHORIZED | 02受入と別途承認が必要。VM-6N01-OBS-01は必須対応 |
+| VM-6N-04 Generator構造化出力 | NOT_AUTHORIZED | 03受入後に設計・実装を別途承認 |
+| VM-6N-05 オフライン統合受入 | NOT_AUTHORIZED | 04独立レビュー後に検証・受入を別途承認 |
+
+### VM-6N-01 受入証跡
+
+- VM-6N-01-investigation-report.md のSHA-256は `b3b3ae1cfc2bd9ceb5f532643969cca91000d64de4bfde07af490d20c72d0b68`。
+- fw-comparison.tsv のSHA-256は `6975874bde71517914a2d103b4b2550d9ba08df13980c2d7ce1b33c18868cb04`。
+- 配置済みv6.2.0は正式ZIPと692件すべて一致。旧版との差は追加8件・変更19件・削除0件。VMの既定パスと版チェックはv6.1.1のまま。03では配置済みFWの再照合、接続先と版固定の整合、旧版・外部混在の拒否、依存と音声成果物の互換性を確認する。
+- VM-6N01-OBS-01はVM-6N-03で実装・解消確認を行う。完了条件は、scripts/smoke_framework.py と tests/integration/test_framework_smoke.py のfactory署名検査を8引数に更新し、structured_output がキーワード専用で既定値None、response_mode の既定値がcharacterであることを検査すること。expected[:-1] に依存する既定値検査を修正し、引数名ごとの期待値を明示して検証結果を記録する。
+
+### 構造化出力準備調査とP2管理枠
+
+VM-6l-P2-STRUCTURED-OUTPUT-PREPはAC-SO-01〜08の8/8 PASS、独立レビューPASSを受入記録に反映した。削除済み原本に代えて、既存報告書・承認記録の引継ぎ内容、VM-6N-01報告書、FW最終受入台帳（コミット `177c7298c8881d0f01a7454a3e23249a107dc9a2`、docs/v620_tasklist.md 147・229行）を使用する。削除済みの調査原本・試験報告書・継続ログは再照合できず、試行単位の内訳は原本から再検証できない。構造化出力の実装や14キーSchemaの実サービス受理は後続工程の対象。
+
+P2最新管理値は総予算$0.60、累計7/32回（Generator 6回、Reviewer 1回）、残り25回、累計概算予約額$0.092664、管理残額$0.507336、採用済み事件0件。実請求額は未確認。先行記録の6/32回は当時の履歴として保持する。管理枠の初期化・再計算を禁止し、FWの試験予算と分離する。
+
+VM-6l-P2-CASE-01はBLOCKED / REVIEW_REQUIRED。診断再試験・第2事件はNOT_AUTHORIZED、P3・Phase 7以降はNOT_STARTED。実モデル再試験には継続枠の引継ぎ方法の確定と別途承認が必要。VM-6c-OBS-01はRESOLVED / CLOSED、M01-OBS-01・02は継続管理。AC-M03-07はNOT_RUN / DEFERRED、VM-7fで実施しVM-7kで結果を確認する。
+
 ## Phase 7: 品質改善・総合検証（v1.0.0）
 
 | ID | タスク | 依存 | 完了条件 | 主担当機能要件 | 状態 |
