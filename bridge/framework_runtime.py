@@ -20,8 +20,8 @@ if TYPE_CHECKING:
     from bridge.config import Configuration
 
 _APP_ROOT = Path(__file__).resolve().parent.parent
-_FW_PATH = Path("vendor") / "ai-character-framework-6.1.1"
-FW_VERSION = "6.1.1"
+_FW_PATH = Path("vendor") / "ai-character-framework_v6.2.0"
+FW_VERSION = "6.2.0"
 FW_PACKAGES = ("framework", "config", "llm", "registry", "presets", "characters")
 _CREDENTIAL_KEYS = (
     "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY",

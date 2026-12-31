@@ -69,8 +69,11 @@ class ScenarioGeneratorRuntimeTests(unittest.TestCase):
                     self.assertEqual(kwargs["max_output_tokens"], limit)
                     self.assertEqual(kwargs["model"], "gpt-6-luna")
                     self.assertNotIn("response_mode", kwargs)
+                    self.assertNotIn("structured_output", kwargs)
             with runtime.live_text_session(config, role=_GENERATOR):
-                self.assertNotIn("max_output_tokens", fw.create_text_chat_session.call_args.kwargs)
+                kwargs = fw.create_text_chat_session.call_args.kwargs
+                self.assertNotIn("max_output_tokens", kwargs)
+                self.assertNotIn("structured_output", kwargs)
             for provider, model in (("openai", "gpt-4o-mini"), ("gemini", "fixture-model")):
                 config.framework_provider, config.model = provider, model
                 with self.assertRaises(FrameworkRuntimeError):

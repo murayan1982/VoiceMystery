@@ -38,14 +38,31 @@ class FrameworkSmokeTests(unittest.TestCase):
         self.assertEqual(self.report["loaded_fw_packages"], ["config", "framework", "llm"])
 
     def test_fwc_07_real_fw_version(self):
-        self.assertEqual(self.report["version"], "6.1.1")
-        self.assertEqual(self.report["text_chat_api_version"], "4.1")
+        self.assertEqual(self.report["version"], "6.2.0")
+        self.assertEqual(self.report["text_chat_api_version"], "4.2")
+        self.assertEqual(self.report["latest_published_release"], "6.1.1")
+        self.assertEqual(self.report["public_api_count"], 127)
 
     def test_fwc_19_corrected_public_text_contract_and_no_factory_calls(self):
         self.assertEqual(
             self.report["text_arguments"],
-            ["preset", "character_name", "provider", "model", "project_root", "max_output_tokens", "response_mode"],
+            [
+                "preset", "character_name", "provider", "model",
+                "project_root", "max_output_tokens", "response_mode", "structured_output",
+            ],
         )
+        positional = {"kind": "POSITIONAL_OR_KEYWORD", "default": None}
+        keyword = {"kind": "KEYWORD_ONLY", "default": None}
+        self.assertEqual(self.report["text_signature"], {
+            "preset": positional,
+            "character_name": positional,
+            "provider": positional,
+            "model": positional,
+            "project_root": keyword,
+            "max_output_tokens": keyword,
+            "response_mode": {"kind": "KEYWORD_ONLY", "default": "character"},
+            "structured_output": keyword,
+        })
         self.assertEqual(
             self.report["text_methods"],
             ["ask_result", "ask", "ask_stream", "reset", "interrupt", "close"],

@@ -2,7 +2,7 @@
 基準日: 2026-12-10 / Phase 1 / 設計ベースライン v0.2
 
 VM-0a〜0e: ACCEPTED、Phase 0: CLOSED（配置ユーザー確認済み）。VM-1a〜1h: ACCEPTED（会話上の設計承認）、Phase 1: CLOSED（文書配置確認済み）。Phase 2: CURRENT、VM-2a: ACCEPTED / CLOSED。アプリケーション実装・実API・実機検証は未実施。
-Windows 11、C# / WPF (.NET Framework 4.x)、PowerShellビルド、Python 3.12第一候補、JSON、JSON Lines UTF-8、Python unittest。C#テスト方式と実行環境互換性はPhase 2で確定。FW v6.1.1公開APIのみ使用、FW変更なし。LLM OpenAI初期候補、Gemini/Grok切替、STT OpenAI、TTS ElevenLabs。通常/デモZIP。
+Windows 11、C# / WPF (.NET Framework 4.x)、PowerShellビルド、Python 3.12第一候補、JSON、JSON Lines UTF-8、Python unittest。C#テスト方式と実行環境互換性はPhase 2で確定。FW v6.2.0公開APIのみ使用、FW変更なし。LLM OpenAI初期候補、Gemini/Grok切替、STT OpenAI、TTS ElevenLabs。通常/デモZIP。
 
 ```text
 C# WPF: UI / microphone / playback / presentation
@@ -15,7 +15,7 @@ External providers
 ```
 ゲームエンジンはUI・デバイス・外部APIに依存しない。AIワーカーは状態を書き換えない。キャンセルを処理できる制御ループと長時間処理を分離。STT/TTSは別ワーカー可。Fake環境を共通エンジンへ接続。正式状態はPython、C#は公開投影のみ。UI/履歴/音声同期は game_state_design.md 参照。
 
-ルート E:/work/deverop/develop_app/VoiceMystery。既存docs保全。vendor/ai-character-framework-6.1.1、.venv、.env、生成物、録音、ログはGit除外。FW別途導入。新規素材とMIT流用コードの権利を区別。
+ルート E:/work/deverop/develop_app/VoiceMystery。既存docs保全。vendor/ai-character-framework_v6.2.0、.venv、.env、生成物、録音、ログはGit除外。FW別途導入。新規素材とMIT流用コードの権利を区別。
 
 ## プロジェクトディレクトリ構成
 

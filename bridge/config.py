@@ -12,7 +12,7 @@ from dotenv.parser import parse_stream
 __all__ = ["Configuration", "ConfigurationError", "SettingDiagnostic", "load_config"]
 
 _APP_ROOT = Path(__file__).resolve().parent.parent
-_FW_PATH = Path("vendor") / "ai-character-framework-6.1.1"
+_FW_PATH = Path("vendor") / "ai-character-framework_v6.2.0"
 _DEFAULT_PYTHON = Path(".venv") / "Scripts" / "python.exe"
 _FRAMEWORK_PROVIDERS = {"openai": "openai", "gemini": "gemini", "xai": "grok"}
 _SECRET_KEYS = (

@@ -76,9 +76,9 @@ get_hint は調査中の session_id と expected_state_version を必須とし�
 
 ## FW接続境界と修正後の受入契約（VM-2h）
 
-- `bridge/framework_runtime.py` はアプリルートから `vendor/ai-character-framework-6.1.1/` を解決し、FWを専用の隔離Pythonプロセス内で遅延importする。import前にパッケージ構成・先行解決先・既存モジュールを確認し、import後に正規化した参照元と `framework.__version__ == "6.1.1"` を確認する。対象は `framework`、`config`、`llm`、`registry` とパッケージリソースの `presets`、`characters`。読み込み済みの対象外パスは拒否し、モジュールを入れ替えない。未使用の遅延モジュールは解決先のみ検査する。
+- `bridge/framework_runtime.py` はアプリルートから `vendor/ai-character-framework_v6.2.0/` を解決し、FWを専用の隔離Pythonプロセス内で遅延importする。import前にパッケージ構成・先行解決先・既存モジュールを確認し、import後に正規化した参照元と `framework.__version__ == "6.2.0"` を確認する。対象は `framework`、`config`、`llm`、`registry` とパッケージリソースの `presets`、`characters`。読み込み済みの対象外パスは拒否し、モジュールを入れ替えない。未使用の遅延モジュールは解決先のみ検査する。
 - 設定はVM-2fの優先順位と空文字を維持する。公開引数を優先し、必要な環境変数は許可リストで子プロセスに渡す。子プロセスは実認証情報を継承せず、`PYTHON_DOTENV_DISABLED=1` とPythonの `-I -B` を使用する。スモークは実 `.env` を含む対象外のファイルアクセスも監視し、dotenvの探索・再補完を許可しない。親プロセスの設定は変更しない。
 - アプリの実APIガードOFF時は実LLM・STT・TTSをFW factoryの前で拒否する。アプリの許可がONでも、このオフライン境界から実処理へ接続しない。STT/TTSモック安全経路では公開引数とFW環境の実行ガードを無効にする。テスト用FakeはFW接続から独立し、実ゲーム用アダプターは後続タスクで扱う。
-- 現行のText Chat API 4.1は `create_text_chat_session(preset=None, character_name=None, provider=None, model=None, *, project_root=None, max_output_tokens=None, response_mode="character")` を公開する。公開rawは無効で送信前に拒否される。明示モデルは旧IDも含め保持し、TTSはFW既定の `eleven_turbo_v2_5` を使う。
+- 現行のText Chat API 4.2は `create_text_chat_session(preset=None, character_name=None, provider=None, model=None, *, project_root=None, max_output_tokens=None, response_mode="character", structured_output=None)` を公開する。VM-6N-03では全役割で `structured_output` を省略し、既存の会話・生成経路を維持する。公開rawは無効で送信前に拒否される。明示モデルは旧IDも含め保持し、TTSはFW既定の `eleven_turbo_v2_5` を使う。
 - 当初のFWC-19は実テキストセッションの生成・終了を要求していたが、FW v6.0.0の `create_text_chat_session` は生成時にSDKクライアントを作るため、SDK生成禁止と両立しなかった。修正後FWC-19は、配置済み実FWのルート公開factory、引数、セッションメソッド、SDK生成経路の確認と、factory呼び出し前の実行拒否を対象とする。Realtimeのモックはテキストfactoryの代替証拠に含めない。
 - テキストfactory呼び出し、実セッション生成・終了・応答生成は `NOT_RUN / DEFERRED_TO_VM-3g`。VM-3gでは、SDKクライアント生成の許可と実API通信の許可を区別して検証契約を定める。FWC-22の実終了確認はSTT/TTSセッションを対象にする。正式v6.0.0 ZIPとの同一性は `NOT_VERIFIED`。

@@ -54,7 +54,7 @@ class FrameworkRuntimeTests(unittest.TestCase):
 
     def test_fwc_01_default_root(self):
         runtime = FrameworkRuntime(self.app_root)
-        self.assertEqual(runtime.fw_root, self.app_root / "vendor" / "ai-character-framework-6.1.1")
+        self.assertEqual(runtime.fw_root, self.app_root / "vendor" / "ai-character-framework_v6.2.0")
         self.assertEqual(
             FrameworkRuntime().app_root, Path(framework_runtime.__file__).resolve().parents[1]
         )
@@ -91,10 +91,12 @@ class FrameworkRuntimeTests(unittest.TestCase):
         self._path_isolated_double(runtime)
         test_double = ModuleType("framework")
         test_double.__file__ = str(self.fw_root / "framework" / "__init__.py")
-        test_double.__version__ = "6.9.0"
         with patch.object(framework_runtime.importlib, "import_module", return_value=test_double):
-            with self.assertRaisesRegex(FrameworkRuntimeError, "framework_version"):
-                runtime.load_framework()
+            for version in ("6.1.1", "6.9.0"):
+                with self.subTest(version=version):
+                    test_double.__version__ = version
+                    with self.assertRaisesRegex(FrameworkRuntimeError, "framework_version"):
+                        runtime.load_framework()
 
     def test_fwc_09_rejects_competing_fw_packages_before_import(self):
         self._layout()

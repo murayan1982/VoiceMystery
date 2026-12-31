@@ -114,14 +114,28 @@ def _check_text_contract(fw, runtime, off, on):
     factory = fw.create_text_chat_session
     _require(callable(factory) and "create_text_chat_session" in fw.__all__)
     parameters = inspect.signature(factory).parameters
-    expected = ("preset", "character_name", "provider", "model", "project_root", "max_output_tokens", "response_mode")
+    expected = (
+        "preset", "character_name", "provider", "model",
+        "project_root", "max_output_tokens", "response_mode", "structured_output",
+    )
     _require(tuple(parameters) == expected)
     for name in expected[:4]:
         _require(parameters[name].kind is inspect.Parameter.POSITIONAL_OR_KEYWORD)
     for name in expected[4:]:
         _require(parameters[name].kind is inspect.Parameter.KEYWORD_ONLY)
-    _require(all(parameters[name].default is None for name in expected[:-1]))
-    _require(parameters["response_mode"].default == "character")
+    defaults = {
+        "preset": None,
+        "character_name": None,
+        "provider": None,
+        "model": None,
+        "project_root": None,
+        "max_output_tokens": None,
+        "response_mode": "character",
+        "structured_output": None,
+    }
+    for name, default in defaults.items():
+        actual = parameters[name].default
+        _require(actual is None if default is None else actual == default)
 
     methods = {
         "ask_result": ("self", "message"),
@@ -142,7 +156,11 @@ def _check_text_contract(fw, runtime, off, on):
 
     _must_deny(lambda: runtime.create_text_chat_session(off), "real_api_disabled")
     _must_deny(lambda: runtime.create_text_chat_session(on), "offline_execution_only")
-    return list(expected), list(methods)
+    signature = {
+        name: {"kind": parameter.kind.name, "default": parameter.default}
+        for name, parameter in parameters.items()
+    }
+    return signature, list(methods)
 
 
 def _check_stt(fw, runtime, config, project_root):
@@ -220,10 +238,10 @@ def _worker(root: Path) -> int:
         fw = runtime.load_framework()
         from framework.version import LATEST_PUBLISHED_RELEASE, TEXT_CHAT_API_VERSION
 
-        _require(TEXT_CHAT_API_VERSION == "4.1" and LATEST_PUBLISHED_RELEASE == "6.1.0")
+        _require(TEXT_CHAT_API_VERSION == "4.2" and LATEST_PUBLISHED_RELEASE == "6.1.1")
         _require(len(fw.__all__) == len(set(fw.__all__)) == 127)
         stage = "text_contract"
-        arguments, methods = _check_text_contract(fw, runtime, off, on)
+        signature, methods = _check_text_contract(fw, runtime, off, on)
 
         stage = "stt"
         stt = _check_stt(fw, runtime, off, root / "app")
@@ -250,7 +268,10 @@ def _worker(root: Path) -> int:
         "text_chat_api_version": TEXT_CHAT_API_VERSION,
         "framework_origin": str(Path(fw.__file__).resolve()),
         "loaded_fw_packages": origins,
-        "text_arguments": arguments,
+        "text_arguments": list(signature),
+        "text_signature": signature,
+        "latest_published_release": LATEST_PUBLISHED_RELEASE,
+        "public_api_count": len(fw.__all__),
         "text_methods": methods,
         "text_factory_calls": audit.text_factory_calls,
         "sdk_import_attempts": audit.sdk_import_attempts,

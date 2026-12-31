@@ -5,7 +5,7 @@
 VM-0a〜0e: ACCEPTED、Phase 0: CLOSED（配置ユーザー確認済み）。VM-1a〜1h: ACCEPTED（会話上の設計承認）、Phase 1: CLOSED（文書配置確認済み）。Phase 2: CURRENT、VM-2a: ACCEPTED / CLOSED。アプリケーション実装・実API・実機検証は未実施。
 
 ## 方針
-ChatGPT Webで設計・レビュー、VS Code/Codexで実装。Windows向け。FW v6.1.1固定（初期計画はv6.0.0）、DesktopMina v5.0.0流用候補。原則FW変更なし。Phase 1でC# / WPF、Python 3.12候補、JSON Lines、unittest、PowerShellビルドを採用。詳細は architecture.md。
+ChatGPT Webで設計・レビュー、VS Code/Codexで実装。Windows向け。FW v6.2.0固定、Text Chat API 4.2（初期計画はv6.0.0）、DesktopMina v5.0.0流用候補。原則FW変更なし。Phase 1でC# / WPF、Python 3.12候補、JSON Lines、unittest、PowerShellビルドを採用。詳細は architecture.md。
 
 ## 全体計画
 | Phase | 内容 | 目標版 | タスク数 |
@@ -88,7 +88,7 @@ requirements.mdの15項目に加え、全69要件の受入記録、クリーン�
 候補: E:/work/deverop/develop_app/VoiceMystery、GitHub murayan1982/VoiceMystery。Phase 1は読み取り調査、Phase 2で環境構築。各タスクの設計→承認→Codex実装→レビュー→実機検証（必要時）→受入→承認後コミット・push。
 
 ## 次の作業
-FW v6.1.0で未統合だったTTS成果物の読取・削除APIは、FW v6.1.1正式版とアプリ統合試験で確認した。移行待ちは解消し、現行FWはv6.1.1に固定する。
+FW v6.1.0で未統合だったTTS成果物の読取・削除APIは、FW v6.1.1正式版とアプリ統合試験で確認した。Phase 6-Mで移行待ちを解消した。Phase 6-NのVM-6N-03で現行FWをv6.2.0に更新した。
 
 VM-6kのヒント機能はCOMPLETED / ACCEPTED / CLOSED。VM-6jのCORRECTIVE-R1を含めて受入し、FINDING-01・02はRESOLVED / CLOSED。VM-6c-OBS-01はRESOLVED / CLOSED。VM-6c〜VM-6gの主要品質検証は受入完了、Phase 6は11/12件（91.7%）で継続中。正式受入は62/83件（74.7%）。実モデルの生成成功率・料金は未検証。Windows実ジャンクション、電源断耐性、外部からの同時悪意改変は未検証。実モデルの矛盾・漏洩検出と公平性判定の精度、質問の自然さ、別解の排除精度、全代替経路・全会話の安全性、人間の実機プレイは未検証。フォールバックの通知表示は隔離Fake環境で確認済み。ヒントの意味的安全性と人間による有用性は未検証。VM-6lの生成シナリオプレイテストは継続中。Phase 7以降はNOT_STARTED。AC-M03-07はNOT_RUN / DEFERREDとし、VM-7fで通常UIのFake実機スモークを実施し、VM-7kで結果を確認する。詳細は [タスクリスト](tasklist.md) を参照。実装・Git操作・外部APIは明示された範囲のみ。
 
@@ -120,7 +120,7 @@ AC-JSON-01〜09は9/9 PASS。Python通常回帰499/499 PASS、Codex関連試験2
 
 VM-6l-P2-CASE-01はBLOCKED / REVIEW_REQUIRED。診断再試験と第2事件はNOT_AUTHORIZED、P3以降はNOT_STARTED。P2累計6/32回、残り26回、累計概算予約額$0.077997375、管理残額$0.522002625、実請求額は未確認。正式受入62/83件（74.7%）、Phase 6は11/12件（91.7%）を維持する。
 
-## Phase 6-N — FW v6.2.0移行（別枠・進行中、2/5件（40%））
+## Phase 6-N — FW v6.2.0移行（別枠・進行中、3/5件（60%））
 
 VM-6lの再開準備として管理し、既存83タスクの集計には加算しない。正式受入62/83件（74.7%）、Phase 6は11/12件（91.7%）を維持する。Phase 6-Mは受入・閉鎖済み。
 
@@ -128,16 +128,24 @@ VM-6lの再開準備として管理し、既存83タスクの集計には加算�
 |---|---|---|
 | VM-6N-01 移行調査 | ACCEPTED / CLOSED | 独立レビュー AC-6N01-01〜10 は10/10 PASS |
 | VM-6N-02 正式受入同期 | ACCEPTED / CLOSED | 独立レビュー AC-6N02-01〜05 は5/5 PASS |
-| VM-6N-03 FW接続・依存固定 | READY / NOT_AUTHORIZED | 02受入と別途承認が必要。VM-6N01-OBS-01は必須対応 |
-| VM-6N-04 Generator構造化出力 | NOT_AUTHORIZED | 03受入後に設計・実装を別途承認 |
+| VM-6N-03 FW接続・依存固定 | ACCEPTED / CLOSED | 独立レビュー AC-6N03-01〜08 は8/8 PASS。VM-6N01-OBS-01はRESOLVED / CLOSED |
+| VM-6N-04 Generator構造化出力 | READY / NOT_AUTHORIZED | 03受入後に設計・実装を別途承認 |
 | VM-6N-05 オフライン統合受入 | NOT_AUTHORIZED | 04独立レビュー後に検証・受入を別途承認 |
 
 ### VM-6N-01 受入証跡
 
 - VM-6N-01-investigation-report.md のSHA-256は `b3b3ae1cfc2bd9ceb5f532643969cca91000d64de4bfde07af490d20c72d0b68`。
 - fw-comparison.tsv のSHA-256は `6975874bde71517914a2d103b4b2550d9ba08df13980c2d7ce1b33c18868cb04`。
-- 配置済みv6.2.0は正式ZIPと692件すべて一致。旧版との差は追加8件・変更19件・削除0件。VMの既定パスと版チェックはv6.1.1のまま。03では配置済みFWの再照合、接続先と版固定の整合、旧版・外部混在の拒否、依存と音声成果物の互換性を確認する。
-- VM-6N01-OBS-01はVM-6N-03で実装・解消確認を行う。完了条件は、scripts/smoke_framework.py と tests/integration/test_framework_smoke.py のfactory署名検査を8引数に更新し、structured_output がキーワード専用で既定値None、response_mode の既定値がcharacterであることを検査すること。expected[:-1] に依存する既定値検査を修正し、引数名ごとの期待値を明示して検証結果を記録する。
+- 配置済みv6.2.0は正式ZIPと692件すべて一致。旧版との差は追加8件・変更19件・削除0件。調査時点のVM既定パスと版チェックはv6.1.1を指定していた。
+- VM-6N01-OBS-01はVM-6N-03でRESOLVED / CLOSED。確認項目は、scripts/smoke_framework.py と tests/integration/test_framework_smoke.py のfactory署名検査を8引数に更新し、structured_output がキーワード専用で既定値None、response_mode の既定値がcharacterであることを検査すること。expected[:-1] に依存する既定値検査を修正し、引数名ごとの期待値を明示して検証結果を記録する。
+
+### VM-6N-03 正式受入
+
+VM-6N-03はACCEPTED / CLOSED。独立レビューAC-6N03-01〜08は8/8 PASS。現行FWはv6.2.0、Text Chat API 4.2、公開API127名。正式ZIPと一致する既存の `vendor/ai-character-framework_v6.2.0/` 692件を無改変で採用した。配布物内のLATEST_PUBLISHED_RELEASEは6.1.1。OpenAI SDK 2.31.0とTTS固定ハッシュ2件を維持した。
+
+関連オフライン試験96/96 PASS、FAIL・ERROR・SKIP各0件。旧版・異なるorigin・混在の拒否、factoryの8引数の順序・種別・既定値、既存会話・生成経路、TTS成果物の読取・削除を確認した。公開rawは無効。Generator・Reviewerはstructured_outputを省略する。Python通常全回帰はVM-6N-05に留保する。
+
+受入証跡はVM-6N-03-implementation-report.md（SHA-256 `918888de19815eea1f3531aa3c738981514fd5fe9ac93fb7ed90ffd47539e77d`）とVM-6N-03-review.diff（SHA-256 `694e7c268a8317b615d428b55322df17f79c343fafbfcf5efa4a97e474543caf`）。
 
 ### 構造化出力準備調査とP2管理枠
 
