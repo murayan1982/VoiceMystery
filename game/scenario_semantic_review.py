@@ -4,6 +4,7 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 import json
+from types import MappingProxyType
 from threading import Event
 from uuid import uuid4
 
@@ -65,7 +66,7 @@ def _unique_object(pairs: list[tuple[str, object]]) -> dict:
     return obj
 
 
-def _verdict(text: str, allowed: set[str]) -> str:
+def _verdict(text: str, allowed: set[str]) -> tuple[str, MappingProxyType | None]:
     if type(text) is not str or len(text) > _MAX_BYTES or len(text.encode("utf-8")) > _MAX_BYTES:
         raise ValueError
     data = json.loads(text, object_pairs_hook=_unique_object)
@@ -75,7 +76,7 @@ def _verdict(text: str, allowed: set[str]) -> str:
     if not isinstance(findings, list):
         raise ValueError
     if verdict in ("consistent", "uncertain") and not findings:
-        return verdict
+        return verdict, None
     if verdict != "inconsistent" or not 1 <= len(findings) <= 16:
         raise ValueError
     seen = set()
@@ -91,7 +92,11 @@ def _verdict(text: str, allowed: set[str]) -> str:
         if len(key[1]) != len(refs) or key in seen:
             raise _ReviewReferenceError
         seen.add(key)
-    return verdict
+    # Only a fully validated response can contribute to the diagnostic.
+    counts = {code: 0 for code in _CODES}
+    for code, _ in seen:
+        counts[code] += 1
+    return verdict, MappingProxyType({"total": len(seen), "counts": MappingProxyType(counts)})
 
 
 def _check_cancelled(cancelled: Event | None) -> None:
@@ -154,11 +159,13 @@ def validate_generated_semantics(
     if result.status is not ResultStatus.SUCCESS:
         raise _unavailable("provider_error")
     try:
-        verdict = _verdict(result.value, allowed)
+        verdict, diagnostic = _verdict(result.value, allowed)
     except Exception as error:
         raise _invalid_response(error) from None
     if verdict == "inconsistent":
-        raise GeneratedScenarioValidationError("semantic_inconsistency", ValidationCategory.SEMANTIC_CONSISTENCY)
+        failure = GeneratedScenarioValidationError("semantic_inconsistency", ValidationCategory.SEMANTIC_CONSISTENCY)
+        failure.semantic_diagnostic = diagnostic
+        raise failure
     if verdict != "consistent":
         raise _unavailable("uncertain")
     accepted = SemanticValidatedScenarioCandidate(

@@ -228,11 +228,27 @@ FWの構造化出力経路は `include_usage=True` を指定し、通常生成�
 
 R02の正式証跡を読み取り専用で保全し、新規試験IDと新規単回承認を用いる継続方式を受入した。前回終端ハッシュで重複分岐を防ぎ、専用ログと消費記録を排他作成する。9/32回から継続し、書込み異常、照合不一致、取消時は停止する。消費済み承認の再利用は禁止する。
 
-#### R04の必須確認事項
+#### R03受入時のR04必須確認事項（閉鎖結果は後述）
 
 - R03-OBS-01（OPEN / DEFERRED_TO_R04）既存観測コールバックとの互換性、通常生成経路・例外処理・JSON診断の維持を確認する。真偽値を整数件数として受理せず、検証途中の不完全な集計を記録しない。診断記録失敗時の追加送信・採用を防止する。
 - R03-OBS-02（OPEN / DEFERRED_TO_R04）固定コード別集計の実装・検証を行い、集計だけではReviewer判定の正しさを証明できないことを明示する。非公開診断資料を既定で保存しないことを確認する。追加保存機能は今回の受入範囲外で、必要時に別途承認する。
 
 P2正式管理値は総予算$0.60、累計9/32回（Generator 7回、Reviewer 2回）、残り23回、累計概算予約額$0.1129035、管理残額$0.4870965（487096500 nanoUSD）、採用0件。最大4回・追加予約$0.033504は次回の設計候補で、正式消費への加算は0件。初期化・再計算・戻入・追加予約は行わない。
 
-P2-R02はEXECUTED / ACCEPTED / CLOSED / PUSHED。P2-R04はREADY / NOT_AUTHORIZED、P2-R05と次回実モデル試験はNOT_AUTHORIZED。P2第1事件はBLOCKED / REVIEW_REQUIRED、第2事件はNOT_AUTHORIZED、P3以降はNOT_STARTED。正式受入62/83件（74.7%）、Phase 6は11/12件（91.7%）、Phase 6-Nは5/5件（100%）、CLOSEDを維持する。
+P2-R02はEXECUTED / ACCEPTED / CLOSED / PUSHED。P2第1事件はBLOCKED / REVIEW_REQUIRED、第2事件はNOT_AUTHORIZED、P3以降はNOT_STARTED。正式受入62/83件（74.7%）、Phase 6は11/12件（91.7%）、Phase 6-Nは5/5件（100%）、CLOSEDを維持する。
+
+### VM-6l-P2-R04 診断改善・継続制御の正式受入
+
+VM-6l-P2-R04はCOMPLETED / ACCEPTED / CLOSED、VM-6l-P2-R04-FINALはVERIFIED / ACCEPTED / CLOSED。独立レビューはAC-P2R04-01〜10が10/10 PASS、AC-P2R04F-01〜08が8/8 PASS。未解決指摘0件。正式基点は `28afd5540be5855a1adf11bbcac2058f5596cbaf`。
+
+関連オフライン試験287/287 PASS、Python通常全回帰518/518 PASS。重複を含むため別集計とする。通常全回帰はFAIL・ERROR・SKIP各0件、終了コード0、57.638秒。既存507件を全件維持し、追加11件、削除・除外0件。C#通常回帰49/49 PASS、WPFビルドPASS、FW正式ZIP・vendor 692/692件一致は既存受入証跡を再利用した。
+
+- 意味審査は検証済みfindingsの固定6コード別件数と総件数を記録する。審査基準、Generator・Reviewerプロンプト、Schema、採否条件を維持した。集計は指摘の分類を示す。Reviewerの判定の正しさは集計だけでは証明できない。非公開診断資料の追加保存機能は未導入。
+- 使用量は入出力別に `result_unavailable`、`usage_absent`、`field_missing`、`null`、`invalid`、`present` を区別する。欠測の推定補完・予約額の戻入は禁止。R02の欠測とFW通常生成経路の設定差との直接の因果関係は未確定。FW v6.2.0の追加改修は行わない。
+- P2継続制御はR02正式証跡を読み取り専用で照合し、9/32回から継続する。新規単回承認を前回終端ハッシュに結び付け、外部台帳・ローカル消費記録・専用ログを排他制御する。独立2プロセスの競合では1件だけ成功した。消費済み承認の再利用を禁止し、回数・予約額・事件・役割・空条件を制限し、異常時に停止する。隔離Fakeで全審査・採用・再読込・原文一致を確認した。正式ランチャーによる実サービスでの継続試験は未実施。
+
+R03-OBS-01・R03-OBS-02はRESOLVED / CLOSED。R04-CHECK-01はVERIFIED / CLOSED。実際のR02正式証跡5件を読み取り専用で使用した `_verify_previous()` は正常完了し、実行前後のSHA-256は5/5一致した。独立レビューはCodexの照合報告に基づいて解消を認定した。ローカル実証跡の直接取得は実施側のみ。
+
+P2正式管理値は総予算$0.60、累計9/32回（Generator 7回、Reviewer 2回）、残り23回、累計概算予約額$0.1129035、管理残額$0.4870965（487096500 nanoUSD）、採用0件。次回試験の設計上限4回、最大追加予約額$0.033504は正式消費に加えない。初期化・再計算・戻入・追加予約は禁止する。
+
+P2-R05はREADY / NOT_AUTHORIZED。次回実モデル試験はNOT_AUTHORIZED。P2第1事件はBLOCKED / REVIEW_REQUIRED、第2事件はNOT_AUTHORIZED、P3以降はNOT_STARTED。R02のCASE-002はREJECTED / NOT_ADOPTEDを維持する。正式受入62/83件（74.7%）、Phase 6は11/12件（91.7%）、Phase 6-Nは5/5件（100%）、CLOSEDを維持する。

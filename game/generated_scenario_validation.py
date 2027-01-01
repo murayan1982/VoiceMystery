@@ -34,6 +34,7 @@ class GeneratedScenarioValidationError(ValueError):
     def __init__(self, code: str, category: ValidationCategory, *, review_result: str | None = None) -> None:
         self.review_result = review_result
         self.json_diagnostic = None
+        self.semantic_diagnostic = None
         self.code = code
         self.category = category
         super().__init__(code)

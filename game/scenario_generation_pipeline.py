@@ -3,6 +3,7 @@
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
+from inspect import Parameter, signature
 from pathlib import Path
 from threading import Event
 from typing import Literal
@@ -90,11 +91,22 @@ class _Attempt:
     reviews: int = 0
 
     def record(self, stage, result, *, category=None, code=None, reviewer=None, action=None,
-               json_diagnostic=None):
+               json_diagnostic=None, semantic_diagnostic=None):
         if self.observe is not None:
             try:
+                details = {}
+                if semantic_diagnostic is not None:
+                    # Old observers accept the original keyword list only. Never retry a failed observer.
+                    try:
+                        parameters = signature(self.observe).parameters
+                    except (TypeError, ValueError):
+                        parameters = {}
+                    named = parameters.get("semantic_diagnostic")
+                    if ((named is not None and named.kind in (Parameter.KEYWORD_ONLY, Parameter.POSITIONAL_OR_KEYWORD))
+                            or any(p.kind is Parameter.VAR_KEYWORD for p in parameters.values())):
+                        details["semantic_diagnostic"] = semantic_diagnostic
                 self.observe(trial=self.number, stage=stage, result=result, category=category,
-                             code=code, reviewer=reviewer, action=action, json_diagnostic=json_diagnostic)
+                             code=code, reviewer=reviewer, action=action, json_diagnostic=json_diagnostic, **details)
             except Exception:
                 # A failed diagnostic must never become a retryable provider failure.
                 self.calls.blocked = True
@@ -140,7 +152,9 @@ class _Attempt:
         self.record(stage, "cancelled" if code == "cancelled" else "fail",
                     category=category.value if category is not None else None, code=code,
                     reviewer=reviewer, action=action,
-                    json_diagnostic=getattr(error, "json_diagnostic", None) if code == "invalid_json" else None)
+                    json_diagnostic=getattr(error, "json_diagnostic", None) if code == "invalid_json" else None,
+                    semantic_diagnostic=getattr(error, "semantic_diagnostic", None)
+                    if stage == "semantic" and code == "semantic_inconsistency" else None)
 
     def forward(self, provider: LLMProvider, request: LLMRequest) -> ProviderResult[str]:
         _check_cancelled(self.cancelled)

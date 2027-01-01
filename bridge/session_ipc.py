@@ -366,6 +366,10 @@ class _Controller:
     def start_game(self, request_id, command, payload):
         if self.active is not None:
             return _error(request_id, "generation_busy")[0]
+        if self.trial is not None and self.trial.phase == "P2":
+            if command != "new_generated_game" or payload["conditions"]:
+                self.trial.stop("invalid_trial_conditions")
+                return _error(request_id, "cancelled")[0]
         self.start_ids.add(request_id)
         start = _Start(request_id)
         if command == "new_generated_game":

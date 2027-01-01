@@ -60,6 +60,9 @@ class SemanticReviewTests(unittest.TestCase):
             self.review(**kwargs)
         error = caught.exception
         self.assertEqual((error.code, error.category, str(error)), (code, category, code))
+        if code != "semantic_inconsistency":
+            self.assertIsNone(error.semantic_diagnostic)
+        return error
 
     def test_fixtures_and_distinct_ids(self):
         ids = set()
@@ -107,7 +110,16 @@ class SemanticReviewTests(unittest.TestCase):
         ):
             with self.subTest(code=code):
                 self.fake(_bad(_finding(*refs, code=code)))
-                self.reject("semantic_inconsistency", ValidationCategory.SEMANTIC_CONSISTENCY, candidate=candidate)
+                error = self.reject("semantic_inconsistency", ValidationCategory.SEMANTIC_CONSISTENCY,
+                                    candidate=candidate)
+                diagnostic = error.semantic_diagnostic
+                self.assertEqual((diagnostic["total"], diagnostic["counts"][code]), (1, 1))
+                self.assertEqual(len(diagnostic["counts"]), 6)
+                self.assertEqual(sum(diagnostic["counts"].values()), 1)
+                with self.assertRaises(TypeError):
+                    diagnostic["counts"][code] = 0
+                with self.assertRaises(TypeError):
+                    diagnostic["total"] = 0
                 self.assertEqual(self.provider.call_count, 1)
                 self.assertEqual(self.lifecycle, ["open", "close"])
                 self.lifecycle.clear()
@@ -147,7 +159,9 @@ class SemanticReviewTests(unittest.TestCase):
         self.assertIn("deduction_vocabulary.location", refs)
         findings = [_finding(ref) for ref in refs[:15]] + [_finding(*refs[:4])]
         self.fake(_bad(*findings))
-        self.reject("semantic_inconsistency", ValidationCategory.SEMANTIC_CONSISTENCY)
+        error = self.reject("semantic_inconsistency", ValidationCategory.SEMANTIC_CONSISTENCY)
+        self.assertEqual(error.semantic_diagnostic["total"], 16)
+        self.assertEqual(error.semantic_diagnostic["counts"]["fact_conflict"], 16)
         self.fake(_bad(*findings, _finding(refs[15])))
         self.reject()
 

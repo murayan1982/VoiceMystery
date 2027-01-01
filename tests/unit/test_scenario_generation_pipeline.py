@@ -118,6 +118,7 @@ class GenerationPipelineTests(unittest.TestCase):
                     failure = next(row for row in rows if row["result"] == "fail")
                     self.assertEqual((failure["stage"], failure["reviewer"], failure["code"]),
                                      (stage, expected, "validation_unavailable"))
+                    self.assertNotIn("semantic_diagnostic", failure)
                     self.assertNotIn("private", str(rows))
                     self.assertNotIn("hidden", str(rows))
 
@@ -146,6 +147,9 @@ class GenerationPipelineTests(unittest.TestCase):
         result = run_scenario_generation(_request(), self.open_provider, observe=lambda **row: rows.append(row))
         failed = [row for row in rows if row["result"] == "fail"]
         self.assertEqual([row["reviewer"] for row in failed], ["rejected"] * 3)
+        self.assertEqual(failed[0]["semantic_diagnostic"]["counts"]["fact_conflict"], 1)
+        self.assertTrue(all("semantic_diagnostic" not in row for row in failed[1:]))
+        self.assertEqual(failed[0]["semantic_diagnostic"]["total"], 1)
         self.assertEqual([row["code"] for row in failed],
                          ["semantic_inconsistency", "fairness_violation", "scenario_disclosure_violation"])
         self.assert_counts(result, 4, 4, 9)
@@ -154,6 +158,20 @@ class GenerationPipelineTests(unittest.TestCase):
         prompts = [call.prompt for call in self.fake.calls if call.role is _GENERATE]
         for prompt, categories in zip(prompts, [[], *[[item.value] for item in result.failures]]):
             self.assertIn("前回の検証エラー分類 " + json.dumps(categories), prompt)
+
+    def test_legacy_observer_without_semantic_keyword(self):
+        rejected = _response({"verdict": "inconsistent", "findings": [
+            {"code": "fact_conflict", "references": ["truth"]},
+        ]})
+        self.script([_success(_fixture().decode())] * 2, [rejected, *_reviews()])
+        seen = []
+
+        def observer(*, trial, stage, result, category, code, reviewer, action, json_diagnostic):
+            seen.append((stage, code, action))
+
+        result = run_scenario_generation(_request(), self.open_provider, observe=observer)
+        self.assertIn(("semantic", "semantic_inconsistency", "retry"), seen)
+        self.assert_counts(result, 2, 2, 4)
 
     def test_failed_generation_responses(self):
         for reply, category in (

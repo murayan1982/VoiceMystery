@@ -1,7 +1,10 @@
 """Process-local limits for an explicitly selected VM-6l trial phase."""
 
 from collections import Counter
-from dataclasses import dataclass
+from types import MappingProxyType
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from hashlib import sha256
 import os
 import re
 import json
@@ -10,7 +13,8 @@ from threading import Event, RLock
 from time import monotonic
 
 from bridge.provider_contract import LLMRole
-from game.scenario_generation_prompt import generation_format, generation_output
+from game.scenario_generation_prompt import _SCHEMA_SHA256, generation_format, generation_output
+from game.scenario_semantic_review import _CODES
 
 MODEL = "gpt-6-luna"
 OUTPUT_LIMITS = {
@@ -50,6 +54,11 @@ class P2Continuation:
     case_id: str
     generator_limit: int
     reviewer_limit: int
+    previous_sha256: str | None = None
+    approval_sha256: str | None = None
+    launcher_sha256: str | None = None
+    base: str | None = None
+    _consumed: bool = field(default=False, init=False, repr=False, compare=False)
 
     def __post_init__(self):
         if (type(self.trial_id) is not str or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", self.trial_id)
@@ -64,8 +73,190 @@ def _p2_directory() -> Path:
     return Path.home() / ".voicemystery" / "trial-control"
 
 
-def _usage(value):
-    return value if type(value) is int and value >= 0 else None
+# The only eligible predecessor is the formally accepted R02 terminal record.
+_R02_ID = "VM-6l-P2-R02-20270101-01"
+_R02_SHA256 = {
+    "log": "6d2765ef1ba1cbbd233bdf80703b3e8901b4691c9f19ab1ff2b298e462db7610",
+    "registration": "63b300652ea577d27a5719d550baae7f5a81b46a40e1dc9e62b75a3ea8d26b7d",
+    "external": "a636d0198253cf40d3b0e3c7a8c5f90e0d43c171194d7867a4007d0eb13bcbd7",
+    "approval": "5dfe2002ab10966dc994adf36e4cd3f25c6f9198465aab91dcd3a0fb2eff5751",
+    "local": "9069f11e1d8e99deeefdffcc2b61b4a6ad2beab002315072a5672cf96452fd1c",
+}
+_NEXT_LOG = "VM-6l-P2-next.jsonl"
+_PRIOR_CALLS = 9
+_PRIOR_REMAINING = 487_096_500
+_ADDITIONAL_LIMIT = 33_504_000
+
+
+def _ledger_directory() -> Path:
+    return Path(os.environ["LOCALAPPDATA"]) / "VoiceMystery" / "P2ApprovalLedger"
+
+
+def _canonical(data: dict) -> bytes:
+    return json.dumps(data, sort_keys=True, separators=(",", ":")).encode("ascii")
+
+
+def _regular(path: Path, *, directory=False):
+    expected_type = path.is_dir() if directory else path.is_file()
+    if not path.is_absolute() or path.resolve(strict=True) != path or path.is_symlink() or not expected_type:
+        raise ValueError("invalid P2 path")
+    for part in (path, *path.parents):
+        if getattr(part.lstat(), "st_file_attributes", 0) & 0x400:
+            raise ValueError("P2 reparse point")
+
+
+def _read(path: Path, digest: str) -> bytes:
+    _regular(path)
+    data = path.read_bytes()
+    if sha256(data).hexdigest() != digest:
+        raise ValueError("P2 evidence mismatch")
+    return data
+
+
+def _exclusive(path: Path, data: bytes):
+    with path.open("xb") as stream:
+        if stream.write(data) != len(data):
+            raise OSError("incomplete consumption record")
+        stream.flush()
+        os.fsync(stream.fileno())
+    if path.read_bytes() != data:
+        raise OSError("consumption verification failed")
+
+
+def _verify_previous():
+    directory = _p2_directory()
+    authority = directory.parent / "trial-authority"
+    ledger = _ledger_directory()
+    for folder in (directory, authority, ledger):
+        _regular(folder, directory=True)
+    previous = {
+        "log": directory / "VM-6l-P2.jsonl",
+        "registration": ledger / f"{_R02_ID}.registration.json",
+        "external": ledger / f"{_R02_ID}.consumed.json",
+        "approval": authority / "VM-6l-P2-R02.approval.json",
+        "local": authority / "VM-6l-P2-R02.consumed",
+    }
+    data = {key: _read(path, _R02_SHA256[key]) for key, path in previous.items()}
+    rows = [json.loads(line) for line in data["log"].splitlines()]
+    start, terminal = rows[0], rows[-1]
+    scope = json.loads(data["approval"])
+    registered = json.loads(data["registration"])
+    external = json.loads(data["external"])
+    local = json.loads(data["local"])
+    if (start.get("event") != "continuation" or start.get("trial_id") != _R02_ID
+            or start.get("case_id") != "CASE-002" or start.get("adopted") != 0
+            or terminal.get("event") != "stop" or terminal.get("reason") != "diagnostic_rejected"
+            or terminal.get("calls") != _PRIOR_CALLS or terminal.get("remaining_nano_usd") != _PRIOR_REMAINING
+            or any(row.get("event") == "started" for row in rows)
+            or scope.get("trial_id") != _R02_ID or scope.get("case_id") != "CASE-002"
+            or scope.get("conditions") != {} or scope.get("generator_limit") != 1
+            or scope.get("reviewer_limit") != 3 or scope.get("total_limit") != 4
+            or any(registered.get(k) != v for k, v in scope.items())
+            or external.get("trial_id") != _R02_ID or external.get("status") != "CONSUMED"
+            or external.get("registration_sha256") != _R02_SHA256["registration"]
+            or local.get("scope") != scope
+            or any(record.get("approval_sha256") != _R02_SHA256["approval"]
+                   for record in (registered, external, local))):
+        raise ValueError("P2 predecessor mismatch")
+
+
+def _verify_scope(grant: P2Continuation, *, consumed: bool, starting: bool = False):
+    if (type(grant) is not P2Continuation or grant.trial_id.casefold() == _R02_ID.casefold()
+            or grant.previous_sha256 != _R02_SHA256["log"]
+            or not all(type(value) is str and re.fullmatch(r"[0-9a-f]{64}", value)
+                       for value in (grant.approval_sha256, grant.launcher_sha256))
+            or type(grant.base) is not str or not re.fullmatch(r"[0-9a-f]{40}", grant.base)):
+        raise ValueError("new P2 approval required")
+    _verify_previous()
+    directory = _p2_directory()
+    authority = directory.parent / "trial-authority"
+    ledger = _ledger_directory()
+    approval = authority / "VM-6l-P2-next.approval.json"
+    registration = ledger / f"{grant.trial_id}.registration.json"
+    branch = ledger / f"{grant.previous_sha256}.next.consumed.json"
+    expected = dict(format="VM-P2-next-v1", trial_id=grant.trial_id, base=grant.base,
+                    case_id=grant.case_id, conditions={}, provider="openai", model=MODEL,
+                    generator_limit=grant.generator_limit, reviewer_limit=grant.reviewer_limit,
+                    total_limit=4, max_additional_nano_usd=_ADDITIONAL_LIMIT,
+                    previous_sha256=grant.previous_sha256, launcher_sha256=grant.launcher_sha256,
+                    schema_sha256=_SCHEMA_SHA256)
+    if _read(approval, grant.approval_sha256) != _canonical(expected):
+        raise ValueError("P2 approval scope mismatch")
+    _regular(registration)
+    registered = registration.read_bytes()
+    if registered != _canonical(dict(expected, approval_sha256=grant.approval_sha256,
+                                     status="REGISTERED_UNUSED")):
+        raise ValueError("P2 registration mismatch")
+    allowed = {f"{_R02_ID}.registration.json", f"{_R02_ID}.consumed.json", registration.name}
+    if consumed:
+        allowed.add(branch.name)
+    logs = {"VM-6l-P2.jsonl"}
+    if starting:
+        logs.add(_NEXT_LOG)
+    if ({p.name for p in ledger.iterdir()} != allowed
+            or {p.name for p in directory.iterdir()} != logs
+            or {p.name for p in authority.iterdir()} != {"VM-6l-P2-R02.approval.json",
+                                                         "VM-6l-P2-R02.consumed", approval.name}):
+        raise ValueError("unexpected P2 record")
+    expected_record = dict(status="CONSUMED", trial_id=grant.trial_id,
+                           approval_sha256=grant.approval_sha256, previous_sha256=grant.previous_sha256,
+                           registration_sha256=sha256(registered).hexdigest())
+    if consumed:
+        _regular(branch)
+        record = branch.read_bytes()
+        actual = json.loads(record)
+        operator, timestamp = actual.pop("operator", None), actual.pop("consumed_at", None)
+        if (actual != expected_record or not _valid_operator(operator)
+                or type(timestamp) is not str or datetime.fromisoformat(timestamp).tzinfo is None
+                or record != _canonical(dict(expected_record, operator=operator, consumed_at=timestamp))):
+            raise ValueError("P2 consumption mismatch")
+        return branch, record
+    return branch, expected_record
+
+
+def _valid_operator(value):
+    return type(value) is str and 1 <= len(value) <= 128 and value.isprintable() and bool(value.strip())
+
+
+def consume_p2_approval(grant: P2Continuation, *, operator: str):
+    """Trusted operator only, after verifying the independent approval and all preflight checks."""
+    if not _valid_operator(operator):
+        raise ValueError("invalid operator")
+    path, record = _verify_scope(grant, consumed=False)
+    _exclusive(path, _canonical(dict(record, operator=operator, consumed_at=datetime.now(timezone.utc).isoformat())))
+    # Only this process can continue after successful durable consumption.
+    object.__setattr__(grant, "_consumed", True)
+
+
+_MISSING = object()
+
+
+def _usage(usage, field):
+    if usage is _MISSING:
+        return None, "result_unavailable"
+    if usage is None:
+        return None, "usage_absent"
+    value = getattr(usage, field, _MISSING)
+    if value is _MISSING:
+        return None, "field_missing"
+    if value is None:
+        return None, "null"
+    if type(value) is not int or value < 0:
+        return None, "invalid"
+    return value, "present"
+
+
+def _semantic_counts(value):
+    if type(value) not in (dict, MappingProxyType) or value.keys() != {"total", "counts"}:
+        return None
+    total, counts = value["total"], value["counts"]
+    if (type(total) is not int or not 1 <= total <= 16
+            or type(counts) not in (dict, MappingProxyType) or counts.keys() != set(_CODES)):
+        return None
+    values = {key: counts[key] for key in _CODES}
+    if any(type(v) is not int or not 0 <= v <= 16 for v in values.values()) or sum(values.values()) != total:
+        return None
+    return {"total": total, "counts": values}
 
 
 class TrialControl:
@@ -92,13 +283,18 @@ class TrialControl:
 
     def _start_p2(self):
         grant = self._continuation
-        if (type(grant) is not P2Continuation or getattr(self._stream, "mode", None) != "x"
-                or Path(self._stream.name) != _p2_directory() / "VM-6l-P2.jsonl"):
-            raise ValueError("P2 requires separate approval and an exclusive ledger")
-        self.calls = 7
-        self.remaining = 507_336_000
+        if (type(grant) is not P2Continuation or not grant._consumed
+                or getattr(self._stream, "mode", None) != "x"
+                or Path(self._stream.name) != _p2_directory() / _NEXT_LOG):
+            raise ValueError("P2 requires an exclusive next ledger")
+        object.__setattr__(grant, "_consumed", False)
+        _, record = _verify_scope(grant, consumed=True, starting=True)
+        _exclusive(_p2_directory().parent / "trial-authority" / "VM-6l-P2-next.consumed", record)
+        self.calls = _PRIOR_CALLS
+        self.remaining = _PRIOR_REMAINING
         self._record("continuation", trial_id=grant.trial_id, case_id=grant.case_id,
-                     prior_generator=6, prior_reviewer=1, prior_reserved_nano_usd=92_664_000,
+                     previous_sha256=grant.previous_sha256, approval_sha256=grant.approval_sha256,
+                     base=grant.base, prior_generator=7, prior_reviewer=2, prior_reserved_nano_usd=112_903_500,
                      adopted=0, generator_limit=grant.generator_limit, reviewer_limit=grant.reviewer_limit)
 
     @classmethod
@@ -123,7 +319,13 @@ class TrialControl:
                 raise ValueError("P2 continuation not authorized")
         elif continuation is not None:
             raise ValueError("unexpected continuation")
-        stream = (directory / f"VM-6l-{phase}.jsonl").open("x", encoding="utf8")
+        name = f"VM-6l-{phase}.jsonl"
+        if phase == "P2":
+            if not continuation._consumed:
+                raise ValueError("P2 approval was not consumed in this process")
+            _verify_scope(continuation, consumed=True)
+            name = _NEXT_LOG
+        stream = (directory / name).open("x", encoding="utf8")
         try:
             return cls(phase, stream, continuation=continuation)
         except Exception:
@@ -184,7 +386,8 @@ class TrialControl:
             self._record("case")
             return True
 
-    def validation(self, *, trial, stage, result, category, code, reviewer, action, json_diagnostic=None):
+    def validation(self, *, trial, stage, result, category, code, reviewer, action,
+                   json_diagnostic=None, semantic_diagnostic=None):
         """Record only the pipeline's fixed identifiers, never the candidate or reviewer body."""
         with self._lock:
             if self._stream.closed:
@@ -194,6 +397,14 @@ class TrialControl:
             }:
                 reviewer = "provider_error"
             details = {}
+            if semantic_diagnostic is not None:
+                valid_stage = (stage, result, category, code, reviewer) == (
+                    "semantic", "fail", "semantic_consistency", "semantic_inconsistency", "rejected")
+                counts = _semantic_counts(semantic_diagnostic) if valid_stage else None
+                if counts is None:
+                    self.stop("invalid_semantic_diagnostic")
+                    return
+                details["semantic_diagnostic"] = counts
             if code == "invalid_json" and json_diagnostic is not None:
                 details["json_diagnostic"] = json_diagnostic
             if self._continuation is not None and action in ("retry", "exhausted"):
@@ -247,6 +458,8 @@ class TrialControl:
                 return self.stop("case_mismatch")
             limits = {LLMRole.SCENARIO_GENERATOR: self._continuation.generator_limit,
                       LLMRole.SCENARIO_REVIEWER: self._continuation.reviewer_limit}
+        if self._continuation is not None and self.calls - _PRIOR_CALLS >= 4:
+            return self.stop("call_limit")
         if self.calls >= self._limit or counts[role] >= limits[role]:
             return self.stop("call_limit")
         if self.phase == "P3" and role != LLMRole.DEDUCTION_ANALYZER and counts[role] >= counts["questions"]:
@@ -268,6 +481,8 @@ class TrialControl:
         output = OUTPUT_LIMITS[role]
         # Reserve all three possible SDK attempts at the cache-write rate.
         reserved = 3 * (estimate * 125 + output * 500)
+        if self._continuation is not None and _PRIOR_REMAINING - self.remaining + reserved > _ADDITIONAL_LIMIT:
+            return self.stop("budget_limit")
         if reserved > self.remaining:
             return self.stop("budget_limit")
         self.calls += 1
@@ -290,12 +505,13 @@ class TrialControl:
         started = monotonic()
         result = None
         reason = "provider_error"
-        usage = None
+        usage = _MISSING
         try:
             if not self.authorize():
                 return None
             result = ask(request, max_output_tokens=details["output_limit"], **options)
-            usage = getattr(result, "usage", None)
+            if result is not None:
+                usage = getattr(result, "usage", None)
             finish = getattr(result, "finish_reason", None)
             if finish in ("length", "refused", "content_filter", "interrupted"):
                 reason = finish
@@ -306,8 +522,8 @@ class TrialControl:
                 reason = "incomplete"
         except Exception:
             reason = "provider_error"
-        input_tokens = _usage(getattr(usage, "input_tokens", None))
-        output_tokens = _usage(getattr(usage, "output_tokens", None))
+        input_tokens, input_status = _usage(usage, "input_tokens")
+        output_tokens, output_status = _usage(usage, "output_tokens")
         if reason == "stop" and input_tokens is not None and input_tokens > _INPUT_LIMIT:
             reason = "input_limit"
         if reason == "stop" and output_tokens is not None and output_tokens > details["output_limit"]:
@@ -318,7 +534,8 @@ class TrialControl:
             if self.stopped or self._cancel is not None and self._cancel.is_set():
                 reason = "cancelled"
             self._record("finished", **details, elapsed_ms=round((monotonic() - started) * 1000),
-                         reason=reason, input_tokens=input_tokens, output_tokens=output_tokens)
+                         reason=reason, input_tokens=input_tokens, output_tokens=output_tokens,
+                         input_usage_status=input_status, output_usage_status=output_status)
             if reason != "stop":
                 self.stop(reason)
                 return None
