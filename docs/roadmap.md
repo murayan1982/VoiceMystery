@@ -120,7 +120,7 @@ AC-JSON-01〜09は9/9 PASS。Python通常回帰499/499 PASS、Codex関連試験2
 
 VM-6l-P2-CASE-01はBLOCKED / REVIEW_REQUIRED。診断再試験と第2事件はNOT_AUTHORIZED、P3以降はNOT_STARTED。P2累計6/32回、残り26回、累計概算予約額$0.077997375、管理残額$0.522002625、実請求額は未確認。正式受入62/83件（74.7%）、Phase 6は11/12件（91.7%）を維持する。
 
-## Phase 6-N — FW v6.2.0移行（別枠・進行中、4/5件（80%））
+## Phase 6-N — FW v6.2.0移行（別枠・COMPLETED / ACCEPTED / CLOSED、5/5件（100%））
 
 VM-6lの再開準備として管理し、既存83タスクの集計には加算しない。正式受入62/83件（74.7%）、Phase 6は11/12件（91.7%）を維持する。Phase 6-Mは受入・閉鎖済み。
 
@@ -130,7 +130,7 @@ VM-6lの再開準備として管理し、既存83タスクの集計には加算�
 | VM-6N-02 正式受入同期 | ACCEPTED / CLOSED | 独立レビュー AC-6N02-01〜05 は5/5 PASS |
 | VM-6N-03 FW接続・依存固定 | ACCEPTED / CLOSED | 独立レビュー AC-6N03-01〜08 は8/8 PASS。VM-6N01-OBS-01はRESOLVED / CLOSED |
 | VM-6N-04 Generator構造化出力 | COMPLETED / ACCEPTED / CLOSED | 独立レビュー合格、関連341/341 PASS |
-| VM-6N-05 オフライン統合受入 | READY / NOT_AUTHORIZED | 04独立レビュー後に検証・受入を別途承認 |
+| VM-6N-05 オフライン統合受入 | COMPLETED / ACCEPTED / CLOSED | 独立レビュー8/8 PASS、Python通常全回帰507/507 PASS |
 
 ### VM-6N-01 受入証跡
 
@@ -156,6 +156,20 @@ VM-6N-04はCOMPLETED / ACCEPTED / CLOSED。VM-6N-04-D、VM-6N-04-I、VM-6N-04-I-
 - FINDING-01〜03はRESOLVED / CLOSED。空白モデル指定の認証前拒否、対象SchemaだけのLF保全、Generatorと全Reviewerの事件ID照合を確認した。未解決指摘0件。
 - P2継続は別途承認を要する。固定管理先で排他的に開始し、送信前に予約を永続化する。重複起動、事件ID欠落・不一致、上限超過、記録失敗、取消、不採用で停止する。欠測時も予約を保持する。追加承認情報は未発行。
 - 受入証跡はVM-6N-04-I-R1-implementation-report.md（SHA-256 `d26ddf9b1a4efaed903a9addc399b17fa02cedbb19640cee661d83ba77664bda`）とVM-6N-04-I-R1-review.diff（SHA-256 `46ad1403064243acd7e309525b7a4148e63e3abede103816a85851edfa6769b6`）。
+
+### VM-6N-05 正式受入・Phase 6-N完了
+
+VM-6N-05およびPhase 6-NはCOMPLETED / ACCEPTED / CLOSED。独立レビューAC-6N05-01〜08は8/8 PASS。Phase 6-Nの正式受入は別枠で5/5件（100%）、新規・未解決指摘0件。VoiceMystery正式受入62/83件（74.7%）、Phase 6は11/12件（91.7%）で継続中。
+
+- FW v6.2.0への移行完了。正式ZIPとvendorは692/692件一致。Text Chat API 4.2、公開API127名、OpenAI SDK 2.31.0を確認した。GeneratorのStructured Outputs対応は完了し、Reviewerは既存経路を維持する。Schema込み最大入力見積り7,489、上限8,000までの余裕511。
+- Python通常全回帰507/507 PASS。前回499件から8件増加、全31モジュール、FAIL・ERROR・SKIP各0件、終了コード0、40.818秒。C#通常回帰49/49 PASSとWPFビルドPASSは既存証跡を再利用した。
+- 実サービスでの14キーSchema受理、AIによる事件生成品質、Reviewerの実モデル審査精度、実トークン数・実請求額、実機プレイは未検証。削除済みP2旧ログは原本照合不可。継続承認情報の真正性は信頼された起動元に依存する。
+- FW移行待ちは解消済み。P2第1事件はBLOCKED / REVIEW_REQUIREDを維持する。再開にはP2継続試験の別途承認、追加権限発行、実行計画の確定が必要。追加権限は未発行。第2事件はNOT_AUTHORIZED、P3以降はNOT_STARTED。管理枠の初期化・再計算は行わない。
+- AC-M03-07はNOT_RUN / DEFERRED（VM-7f実施、VM-7k確認）。M01-OBS-01・02は継続管理。
+
+- VM-6N-05-verification-report.md のSHA-256は `807168dcf0cdd7984b781167675df25f7e3d51245fb38ae866ddf7d84e72a4fb`。
+- VM-6N-05-python-regression.log のSHA-256は `c366cd3a5102fcfeabc781d02e89d1ed2d6f7808edfb54c9f25b653207811719`。
+- VM-6N-05-SHA256SUMS.txt のSHA-256は `c4e99de883441c4ed273efdb7f0120432f872a194763c42eb89e5acdacce80c9`。
 
 ### 構造化出力準備調査とP2管理枠
 
