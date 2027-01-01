@@ -72,6 +72,15 @@ class Configuration:
     framework_provider_execution_allowed: bool
     _secrets: Mapping[str, str] = field(repr=False)
     _diagnostics: Mapping[str, SettingDiagnostic] = field(repr=False)
+    _model_explicit: bool = field(default=False, repr=False)
+
+    @property
+    def explicit_generator_model(self) -> bool:
+        """Defaulted or blank provider/model settings cannot authorize generation."""
+        return (self.provider == "openai" and self.framework_provider == "openai"
+                and self.model == "gpt-6-luna"
+                and self._diagnostics["VOICEMYSTERY_PROVIDER"].source != "default"
+                and self._model_explicit)
 
     @property
     def allow_real_tts(self) -> bool:
@@ -163,7 +172,8 @@ def load_config(
     if provider not in _FRAMEWORK_PROVIDERS:
         raise ConfigurationError("VOICEMYSTERY_PROVIDER must be openai, gemini, or xai.")
     model = values["VOICEMYSTERY_MODEL"]
-    if not model.strip():
+    model_explicit = bool(model.strip())
+    if not model_explicit:
         if provider != "openai":
             raise ConfigurationError("VOICEMYSTERY_MODEL is required for gemini and xai.")
         model = "gpt-6-luna"
@@ -188,4 +198,5 @@ def load_config(
         ),
         _secrets=MappingProxyType({name: values[name] for name in _SECRET_KEYS}),
         _diagnostics=MappingProxyType(diagnostics),
+        _model_explicit=model_explicit,
     )

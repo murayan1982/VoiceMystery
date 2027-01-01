@@ -11,6 +11,8 @@ from uuid import uuid4
 
 from bridge.config import Configuration, load_config
 from bridge.framework_runtime import FrameworkRuntime
+from bridge.trial_control import generator_input
+from game.scenario_generation_prompt import generation_output
 from bridge.deduction_analysis import DeductionAnalyzer
 from bridge.intent_analysis import IntentAnalyzer, IntentAnalysisError, IntentResult, unique_json_object
 from bridge.provider_contract import LLMProvider, LLMRequest, LLMRole, ProviderResult, ResultStatus
@@ -140,6 +142,9 @@ class FrameworkTextProvider:
 
     def generate(self, request: LLMRequest) -> ProviderResult[str]:
         failure = ProviderResult(request.request_id, ResultStatus.PROVIDER_ERROR)
+        if (os.environ.get("VOICEMYSTERY_TRIAL_PHASE") == "P2"
+                and (self._trial is None or self._trial.phase != "P2")):
+            return failure
         if os.environ.get("VOICEMYSTERY_ALLOW_REAL_API") == "0":
             if self._trial is not None:
                 self._trial.stop("disabled")
@@ -154,21 +159,35 @@ class FrameworkTextProvider:
                 return ProviderResult(request.request_id, ResultStatus.SUCCESS, result.text)
             if self._config.allow_real_api:
                 result = self._ask(request)
-                if result.is_completed and isinstance(result.text, str):
+                if (result.is_completed and isinstance(result.text, str)
+                        and (request.role is not LLMRole.SCENARIO_GENERATOR
+                             or result.finish_reason == "stop")):
                     return ProviderResult(request.request_id, ResultStatus.SUCCESS, result.text)
         except Exception:
             if self._trial is not None:
                 self._trial.stop("provider_error")
         return failure
 
-    def _ask(self, request: LLMRequest, *, max_output_tokens=None):
+    def _ask(self, request: LLMRequest, *, max_output_tokens=None, structured_output=None):
+        options = {}
+        if request.role is LLMRole.SCENARIO_GENERATOR:
+            if structured_output is None:
+                if self._trial is not None:
+                    raise ValueError("missing_reserved_schema")
+                structured_output = generation_output()
+            generator_input(request.prompt, structured_output)
+            options["structured_output"] = structured_output
+        elif structured_output is not None:
+            raise ValueError("unexpected_schema")
         previous_level = logging.root.manager.disable
         logging.disable(logging.CRITICAL)
         try:
             with open(os.devnull, "w", encoding="utf-8") as sink, redirect_stdout(sink), redirect_stderr(sink):
                 with self._runtime.live_text_session(
-                    self._config, role=request.role, max_output_tokens=max_output_tokens,
+                    self._config, role=request.role, max_output_tokens=max_output_tokens, **options,
                 ) as session:
+                    if self._trial is not None and not self._trial.authorize():
+                        return None
                     result = session.ask_result(request.prompt)
                     self._runtime.verify_loaded_origins()
                     return result

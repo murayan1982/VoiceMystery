@@ -179,7 +179,7 @@ def validate_generated_fairness(
     _check_cancelled(cancelled)
     try:
         scenario = validated.scenario_data()
-        review = LLMRequest(f"fairness-{uuid4()}", LLMRole.SCENARIO_REVIEWER, _prompt(scenario, validated.route))
+        review = LLMRequest(f"fairness-{uuid4()}", LLMRole.SCENARIO_REVIEWER, _prompt(scenario, validated.route), case_id=validated.case_id)
     except GeneratedScenarioValidationError:
         raise
     except Exception:

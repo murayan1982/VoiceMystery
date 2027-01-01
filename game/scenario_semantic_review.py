@@ -131,7 +131,7 @@ def validate_generated_semantics(
     try:
         scenario = validated.scenario_data()
         allowed = _references(scenario)
-        review = LLMRequest(f"review-{uuid4()}", LLMRole.SCENARIO_REVIEWER, _prompt(scenario, allowed))
+        review = LLMRequest(f"review-{uuid4()}", LLMRole.SCENARIO_REVIEWER, _prompt(scenario, allowed), case_id=validated.case_id)
     except GeneratedScenarioValidationError:
         raise
     except Exception:

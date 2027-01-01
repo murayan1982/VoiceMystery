@@ -133,6 +133,7 @@ def generate_scenario(
     llm_request = LLMRequest(
         request.request_id, LLMRole.SCENARIO_GENERATOR,
         build_generation_prompt(request.case_id, request.conditions, request.error_categories),
+        case_id=request.case_id,
     )
     _ensure_active(cancelled)
     result = None

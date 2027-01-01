@@ -300,7 +300,7 @@ OpenAIの未指定・空白時は `gpt-6-luna`、明示指定は旧IDも保持�
 
 受入記録を同期し、Phase 6-Mを閉じる。M01-OBS-01（P1/R1の正式受入証跡未確認）、M01-OBS-02（SDK生成スモーク未実施）、VM-6c-OBS-01（生成候補の同一性保証、VM-6i）を移行時の継続事項とした。移行完了時はVM-6dがREADY / NOT_AUTHORIZED、VM-6e以降がNOT_STARTEDだった。
 
-## Phase 6-N — FW v6.2.0移行（別枠・進行中、3/5件（60%））
+## Phase 6-N — FW v6.2.0移行（別枠・進行中、4/5件（80%））
 
 VM-6lの再開準備として管理し、既存83タスクの集計には加算しない。正式受入62/83件（74.7%）、Phase 6は11/12件（91.7%）を維持する。Phase 6-Mは受入・閉鎖済み。
 
@@ -309,8 +309,8 @@ VM-6lの再開準備として管理し、既存83タスクの集計には加算�
 | VM-6N-01 移行調査 | ACCEPTED / CLOSED | 独立レビュー AC-6N01-01〜10 は10/10 PASS |
 | VM-6N-02 正式受入同期 | ACCEPTED / CLOSED | 独立レビュー AC-6N02-01〜05 は5/5 PASS |
 | VM-6N-03 FW接続・依存固定 | ACCEPTED / CLOSED | 独立レビュー AC-6N03-01〜08 は8/8 PASS。VM-6N01-OBS-01はRESOLVED / CLOSED |
-| VM-6N-04 Generator構造化出力 | READY / NOT_AUTHORIZED | 03受入後に設計・実装を別途承認 |
-| VM-6N-05 オフライン統合受入 | NOT_AUTHORIZED | 04独立レビュー後に検証・受入を別途承認 |
+| VM-6N-04 Generator構造化出力 | COMPLETED / ACCEPTED / CLOSED | 独立レビュー合格、関連341/341 PASS |
+| VM-6N-05 オフライン統合受入 | READY / NOT_AUTHORIZED | 04独立レビュー後に検証・受入を別途承認 |
 
 ### VM-6N-01 受入証跡
 
@@ -326,6 +326,16 @@ VM-6N-03はACCEPTED / CLOSED。独立レビューAC-6N03-01〜08は8/8 PASS。�
 関連オフライン試験96/96 PASS、FAIL・ERROR・SKIP各0件。旧版・異なるorigin・混在の拒否、factoryの8引数の順序・種別・既定値、既存会話・生成経路、TTS成果物の読取・削除を確認した。公開rawは無効。Generator・Reviewerはstructured_outputを省略する。Python通常全回帰はVM-6N-05に留保する。
 
 受入証跡はVM-6N-03-implementation-report.md（SHA-256 `918888de19815eea1f3531aa3c738981514fd5fe9ac93fb7ed90ffd47539e77d`）とVM-6N-03-review.diff（SHA-256 `694e7c268a8317b615d428b55322df17f79c343fafbfcf5efa4a97e474543caf`）。
+
+### VM-6N-04 正式受入
+
+VM-6N-04はCOMPLETED / ACCEPTED / CLOSED。VM-6N-04-D、VM-6N-04-I、VM-6N-04-I-R1は各ACCEPTED / CLOSED。独立レビューは設計7/7 PASS、実装の最終判定9/9 PASS、R1は8/8 PASS。関連オフライン試験は341/341 PASS、FAIL・ERROR・SKIP各0件。内部工程はVM-6N-04の1件として集計する。Python通常全回帰はVM-6N-05に留保する。
+
+- FW v6.2.0、Text Chat API 4.2でGeneratorだけが明示OpenAI・gpt-6-lunaのStructured Outputsを使用する。Reviewerと他役割は従来の経路を維持する。承認済み14キーSchemaのSHA-256は `da77d10d4788d9cb268481d790103c49f9b93264e6217f01deefc0246dcb0158`。JSON原文を保持し、既存検証・審査・採用・保存を維持する。
+- Schemaとresponse_format外枠を含む最大入力見積りは7,489、上限8,000までの余裕は511。実サービスでのSchema受理、生成品質、実トークン数は未検証。
+- FINDING-01〜03はRESOLVED / CLOSED。空白モデル指定の認証前拒否、対象SchemaだけのLF保全、Generatorと全Reviewerの事件ID照合を確認した。未解決指摘0件。
+- P2継続は別途承認を要する。固定管理先で排他的に開始し、送信前に予約を永続化する。重複起動、事件ID欠落・不一致、上限超過、記録失敗、取消、不採用で停止する。欠測時も予約を保持する。追加承認情報は未発行。
+- 受入証跡はVM-6N-04-I-R1-implementation-report.md（SHA-256 `d26ddf9b1a4efaed903a9addc399b17fa02cedbb19640cee661d83ba77664bda`）とVM-6N-04-I-R1-review.diff（SHA-256 `46ad1403064243acd7e309525b7a4148e63e3abede103816a85851edfa6769b6`）。
 
 ### 構造化出力準備調査とP2管理枠
 

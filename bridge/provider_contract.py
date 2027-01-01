@@ -25,6 +25,7 @@ class LLMRequest:
     request_id: str = field(repr=False)
     role: LLMRole
     prompt: str = field(repr=False)
+    case_id: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)

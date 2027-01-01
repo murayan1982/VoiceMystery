@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Callable, Literal, Mapping, TypeVar
 from bridge.provider_contract import LLMRole
 from bridge.trial_control import MODEL, OUTPUT_LIMITS
 from game.investigation_context import CITATION_LIMIT
+from game.scenario_generation_prompt import generation_format, generation_output
 
 if TYPE_CHECKING:
     from bridge.config import Configuration
@@ -210,26 +211,38 @@ class FrameworkRuntime:
     @contextmanager
     def live_text_session(
         self, config: "Configuration", *, role: LLMRole = LLMRole.CHARACTER_RESPONDER,
-        max_output_tokens: int | None = None,
+        max_output_tokens: int | None = None, structured_output: dict | None = None,
     ) -> Iterator[object]:
         """Open a short-lived public text session only with live API permission."""
         if not config.allow_real_api:
             raise FrameworkRuntimeError("real_api_disabled")
-        with self._text_session(config, role=role, max_output_tokens=max_output_tokens) as session:
+        with self._text_session(
+            config, role=role, max_output_tokens=max_output_tokens, structured_output=structured_output,
+        ) as session:
             yield session
 
     @contextmanager
     def _text_session(
         self, config: "Configuration", *, role: LLMRole = LLMRole.CHARACTER_RESPONDER,
-        max_output_tokens: int | None = None,
+        max_output_tokens: int | None = None, structured_output: dict | None = None,
     ) -> Iterator[object]:
         """Shared public factory lifecycle, also exercised by the fenced SDK-only smoke."""
         if not sys.flags.isolated or not sys.dont_write_bytecode:
             raise FrameworkRuntimeError("framework_text_worker_required")
         system_prompt = _TEXT_SYSTEM_PROMPTS.get(role)
-        if system_prompt is None:
+        if not isinstance(role, LLMRole) or system_prompt is None:
             raise FrameworkRuntimeError("framework_text_role_unsupported")
         options = {}
+        if role is LLMRole.SCENARIO_GENERATOR:
+            if (config.framework_provider != "openai" or config.model != MODEL
+                    or getattr(config, "explicit_generator_model", False) is not True):
+                raise FrameworkRuntimeError("framework_generator_settings_invalid")
+            options["structured_output"] = generation_output() if structured_output is None else structured_output
+            generation_format(options["structured_output"])
+            if max_output_tokens is None:
+                max_output_tokens = OUTPUT_LIMITS[role]
+        elif structured_output is not None:
+            raise FrameworkRuntimeError("framework_text_role_unsupported")
         if max_output_tokens is not None:
             if (config.framework_provider != "openai" or config.model != MODEL
                     or type(max_output_tokens) is not int or max_output_tokens != OUTPUT_LIMITS[role]):
@@ -247,6 +260,8 @@ class FrameworkRuntime:
                 root = Path(directory)
                 self._write_text_resources(root, system_prompt)
                 fw = self._safe_call(lambda: self._load_framework(text_worker=True), "framework_import_failed")
+                if role is LLMRole.SCENARIO_GENERATOR:
+                    generation_format(options["structured_output"])
                 session = self._safe_call(
                     lambda: fw.create_text_chat_session(
                         preset="text_chat", provider=config.framework_provider, model=config.model,

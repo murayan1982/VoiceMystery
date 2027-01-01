@@ -1,12 +1,16 @@
 """Process-local limits for an explicitly selected VM-6l trial phase."""
 
 from collections import Counter
+from dataclasses import dataclass
+import os
+import re
 import json
 from pathlib import Path
 from threading import Event, RLock
 from time import monotonic
 
 from bridge.provider_contract import LLMRole
+from game.scenario_generation_prompt import generation_format, generation_output
 
 MODEL = "gpt-6-luna"
 OUTPUT_LIMITS = {
@@ -31,6 +35,35 @@ def estimate_input(prompt: str) -> int:
     return 1024 + (len(prompt) + 2 * non_ascii + 1) // 2
 
 
+def generator_input(prompt: str, options: dict) -> int:
+    estimate = estimate_input(prompt + generation_format(options))
+    if estimate > _INPUT_LIMIT:
+        raise ValueError("input_limit")
+    return estimate
+
+
+@dataclass(frozen=True, slots=True)
+class P2Continuation:
+    """A trusted launcher must supply a separately approved, single-use scope."""
+
+    trial_id: str
+    case_id: str
+    generator_limit: int
+    reviewer_limit: int
+
+    def __post_init__(self):
+        if (type(self.trial_id) is not str or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", self.trial_id)
+                or self.case_id != "CASE-002"
+                or type(self.generator_limit) is not int or self.generator_limit != 1
+                or type(self.reviewer_limit) is not int or not 0 <= self.reviewer_limit <= 3):
+            raise ValueError("invalid continuation scope")
+
+
+def _p2_directory() -> Path:
+    # A single per-user ledger, independent of the checkout and requested output directory.
+    return Path.home() / ".voicemystery" / "trial-control"
+
+
 def _usage(value):
     return value if type(value) is int and value >= 0 else None
 
@@ -38,7 +71,7 @@ def _usage(value):
 class TrialControl:
     """One phase, one serialized worker. Never reopen a phase log to reset its limits."""
 
-    def __init__(self, phase, stream):
+    def __init__(self, phase, stream, *, continuation=None):
         self.phase = phase
         self._stream = stream
         self._lock = RLock()
@@ -49,12 +82,31 @@ class TrialControl:
         self._cases = {}
         self.case = None
         self._cancel = None
-        self._record("start")
+        self._continuation = continuation
+        if phase == "P2":
+            self._start_p2()
+        elif continuation is not None:
+            raise ValueError("unexpected continuation")
+        else:
+            self._record("start")
+
+    def _start_p2(self):
+        grant = self._continuation
+        if (type(grant) is not P2Continuation or getattr(self._stream, "mode", None) != "x"
+                or Path(self._stream.name) != _p2_directory() / "VM-6l-P2.jsonl"):
+            raise ValueError("P2 requires separate approval and an exclusive ledger")
+        self.calls = 7
+        self.remaining = 507_336_000
+        self._record("continuation", trial_id=grant.trial_id, case_id=grant.case_id,
+                     prior_generator=6, prior_reviewer=1, prior_reserved_nano_usd=92_664_000,
+                     adopted=0, generator_limit=grant.generator_limit, reviewer_limit=grant.reviewer_limit)
 
     @classmethod
-    def from_environment(cls, env, config):
+    def from_environment(cls, env, config, *, continuation=None):
         phase = env.get("VOICEMYSTERY_TRIAL_PHASE")
         if phase is None:
+            if continuation is not None:
+                raise ValueError("missing trial phase")
             return None
         directory = Path(env.get("VOICEMYSTERY_TRIAL_DIR", ""))
         if (phase not in _LIMITS or not directory.is_absolute() or not directory.is_dir()
@@ -64,14 +116,30 @@ class TrialControl:
                 or config is None or not config.allow_real_api
                 or config.framework_provider != "openai" or config.model != MODEL):
             raise ValueError("invalid trial configuration")
-        return cls(phase, (directory / f"VM-6l-{phase}.jsonl").open("x", encoding="utf8"))
+        if phase == "P2":
+            if (type(continuation) is not P2Continuation or directory != _p2_directory()
+                    or directory.resolve() != directory
+                    or getattr(config, "explicit_generator_model", False) is not True):
+                raise ValueError("P2 continuation not authorized")
+        elif continuation is not None:
+            raise ValueError("unexpected continuation")
+        stream = (directory / f"VM-6l-{phase}.jsonl").open("x", encoding="utf8")
+        try:
+            return cls(phase, stream, continuation=continuation)
+        except Exception:
+            stream.close()
+            raise
 
     def _record(self, event, **details):
         row = dict(event=event, phase=self.phase, case=self.case, model=MODEL, calls=self.calls,
                    remaining_nano_usd=self.remaining, **details)
         try:
-            self._stream.write(json.dumps(row, ensure_ascii=True) + "\n")
+            line = json.dumps(row, ensure_ascii=True) + "\n"
+            if self._stream.write(line) != len(line):
+                raise OSError("incomplete trial record")
             self._stream.flush()
+            if self._continuation is not None:
+                os.fsync(self._stream.fileno())
         except (OSError, ValueError):
             self.stopped = True
             if self._cancel is not None:
@@ -80,8 +148,10 @@ class TrialControl:
 
     def close(self):
         with self._lock:
-            self.stop("shutdown")
-            self._stream.close()
+            try:
+                self.stop("shutdown")
+            finally:
+                self._stream.close()
 
     def stop(self, reason):
         with self._lock:
@@ -103,6 +173,8 @@ class TrialControl:
                                         or len(case_id) != 8 or not case_id[5:].isascii()
                                         or not case_id[5:].isdigit() or case_id < "CASE-002"):
                 return self.stop("invalid_case")
+            if self._continuation is not None and self._cases:
+                return self.stop("case_limit")
             key = len(self._cases) + 1 if case_id is None else case_id
             if key not in self._cases and len(self._cases) >= 2:
                 return self.stop("case_limit")
@@ -124,12 +196,18 @@ class TrialControl:
             details = {}
             if code == "invalid_json" and json_diagnostic is not None:
                 details["json_diagnostic"] = json_diagnostic
+            if self._continuation is not None and action in ("retry", "exhausted"):
+                action = "stop"
             self._record("validation", trial=trial, stage=stage, result=result, category=category,
                          code=code, reviewer=reviewer, action=action, **details)
+            if self._continuation is not None and result == "fail":
+                self.stop("diagnostic_rejected")
 
     def started_case(self, case_id):
         with self._lock:
             self._record("started", case_id=case_id)
+            if self._continuation is not None:
+                self.stop("diagnostic_completed")
 
     def question(self):
         with self._lock:
@@ -142,7 +220,16 @@ class TrialControl:
             self._record("question", number=counts["questions"])
             return True
 
-    def _reserve(self, request, config):
+    def authorize(self):
+        """Commit permission immediately before ask_result, after session setup."""
+        with self._lock:
+            if self.stopped or self._stream.closed:
+                return False
+            if self._cancel is not None and self._cancel.is_set():
+                return self.stop("cancelled")
+            return True
+
+    def _reserve(self, request, config, options):
         if self.stopped:
             return None
         if self._cancel is not None and self._cancel.is_set():
@@ -155,13 +242,27 @@ class TrialControl:
         if self.case is None or not isinstance(role, LLMRole) or role not in limits:
             return self.stop("phase_mismatch")
         counts = self._cases[self.case]
+        if self._continuation is not None:
+            if request.case_id != self._continuation.case_id:
+                return self.stop("case_mismatch")
+            limits = {LLMRole.SCENARIO_GENERATOR: self._continuation.generator_limit,
+                      LLMRole.SCENARIO_REVIEWER: self._continuation.reviewer_limit}
         if self.calls >= self._limit or counts[role] >= limits[role]:
             return self.stop("call_limit")
         if self.phase == "P3" and role != LLMRole.DEDUCTION_ANALYZER and counts[role] >= counts["questions"]:
             return self.stop("question_limit")
         if role == LLMRole.SCENARIO_REVIEWER and counts[role] >= 3 * counts[LLMRole.SCENARIO_GENERATOR]:
             return self.stop("review_limit")
-        estimate = estimate_input(request.prompt)
+        if role is LLMRole.SCENARIO_GENERATOR:
+            if getattr(config, "explicit_generator_model", False) is not True:
+                return self.stop("configuration")
+            try:
+                options["structured_output"] = generation_output()
+                estimate = generator_input(request.prompt, options["structured_output"])
+            except (ValueError, OSError) as error:
+                return self.stop("input_limit" if str(error) == "input_limit" else "invalid_schema")
+        else:
+            estimate = estimate_input(request.prompt)
         if estimate > _INPUT_LIMIT:
             return self.stop("input_limit")
         output = OUTPUT_LIMITS[role]
@@ -182,7 +283,8 @@ class TrialControl:
 
     def call(self, request, config, ask):
         with self._lock:
-            details = self._reserve(request, config)
+            options = {}
+            details = self._reserve(request, config, options)
             if not details:
                 return None
         started = monotonic()
@@ -190,7 +292,9 @@ class TrialControl:
         reason = "provider_error"
         usage = None
         try:
-            result = ask(request, max_output_tokens=details["output_limit"])
+            if not self.authorize():
+                return None
+            result = ask(request, max_output_tokens=details["output_limit"], **options)
             usage = getattr(result, "usage", None)
             finish = getattr(result, "finish_reason", None)
             if finish in ("length", "refused", "content_filter", "interrupted"):

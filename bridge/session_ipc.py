@@ -686,7 +686,8 @@ def _write_response(output, response):
     output.flush()
 
 
-def main(conversation=None, *, voice=None, resolve_test_audio=None, store=None, open_provider=None):
+def main(conversation=None, *, voice=None, resolve_test_audio=None, store=None, open_provider=None,
+         continuation=None):
     # The framework can redirect process-wide stdout while the controller is sending.
     output = sys.stdout.buffer
     try:
@@ -694,7 +695,7 @@ def main(conversation=None, *, voice=None, resolve_test_audio=None, store=None, 
     except ConfigurationError:
         config = None
     try:
-        trial = TrialControl.from_environment(os.environ, config)
+        trial = TrialControl.from_environment(os.environ, config, continuation=continuation)
     except (ValueError, OSError):
         return 1
     if trial is not None and any(value is not None for value in (conversation, open_provider, voice)):

@@ -166,7 +166,7 @@ def validate_generated_disclosure(
         boundaries = _boundaries(scenario, validated.fairness_route)
         allowed = _references(scenario, boundaries)
         review = LLMRequest(f"disclosure-{uuid4()}", LLMRole.SCENARIO_REVIEWER,
-                            _prompt(scenario, boundaries, allowed))
+                            _prompt(scenario, boundaries, allowed), case_id=validated.case_id)
     except GeneratedScenarioValidationError:
         raise
     except Exception:

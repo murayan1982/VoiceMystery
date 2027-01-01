@@ -14,7 +14,8 @@ from unittest.mock import Mock, patch
 from bridge import session_ipc
 from bridge.provider_contract import LLMRequest, LLMRole, ResultStatus
 from bridge.text_conversation import FrameworkTextProvider, TextConversation
-from bridge.trial_control import TrialControl
+from bridge.trial_control import P2Continuation, TrialControl, generator_input
+from game.scenario_generation_prompt import generation_output
 from game.scenario_store import ScenarioStore
 from tests.fakes.fake_llm import FakeLLM
 from tests.fakes.scripted_response import ResponseGate
@@ -30,13 +31,20 @@ DEDUCTION = LLMRole.DEDUCTION_ANALYZER
 
 
 def _config(**overrides):
-    values = dict(allow_real_api=True, framework_provider="openai", model="gpt-6-luna",
+    values = dict(allow_real_api=True, framework_provider="openai", model="gpt-6-luna", explicit_generator_model=True,
                   get_secret=lambda key: "fixture-secret")
     return SimpleNamespace(**(values | overrides))
 
 
 def _response(text="{}", finish="stop", usage=None):
     return SimpleNamespace(is_completed=True, finish_reason=finish, text=text, usage=usage)
+
+
+class _LegacyFakeTrial(TrialControl):
+    """Retain historical isolated limit and retry tests without a production P2 grant."""
+
+    def _start_p2(self):
+        self._record("start")
 
 
 class TrialLimitsTests(unittest.TestCase):
@@ -47,7 +55,7 @@ class TrialLimitsTests(unittest.TestCase):
         self.cancelled = Event()
 
     def begin(self, phase="P2", case_id=None):
-        self.trial = TrialControl(phase, self.log)
+        self.trial = _LegacyFakeTrial(phase, self.log)
         self.assertTrue(self.trial.begin_case(case_id, self.cancelled))
 
     def send(self, role=GEN, prompt="fixture-private-prompt"):
@@ -63,11 +71,105 @@ class TrialLimitsTests(unittest.TestCase):
                                ("VOICEMYSTERY_ALLOW_REAL_API", "0"), ("VOICEMYSTERY_PROVIDER", "xai")):
                 with self.subTest(key=key), self.assertRaises(ValueError):
                     TrialControl.from_environment(env | {key: value}, self.config)
-            control = TrialControl.from_environment(env, self.config)
-            control.close()
-            with self.assertRaises(FileExistsError):
+            with self.assertRaises(ValueError):
                 TrialControl.from_environment(env, self.config)
+            self.assertFalse(list(Path(folder).iterdir()))
+            grant = P2Continuation("fake-review", "CASE-002", 1, 3)
+            with patch("bridge.trial_control._p2_directory", return_value=Path(folder)):
+                control = TrialControl.from_environment(env, self.config, continuation=grant)
+                self.assertEqual((control.calls, control.remaining), (7, 507_336_000))
+                with self.assertRaises(FileExistsError):
+                    TrialControl.from_environment(env, self.config, continuation=grant)
+                control.close()
+                with self.assertRaises(FileExistsError):
+                    TrialControl.from_environment(env, self.config, continuation=grant)
             self.assertEqual([f.name for f in Path(folder).iterdir()], ["VM-6l-P2.jsonl"])
+
+    def test_p2_continuation_is_bound_to_the_approved_ledger_and_case(self):
+        with self.assertRaises(ValueError):
+            TrialControl("P2", self.log)
+        grant = P2Continuation("fake-review", "CASE-002", 1, 3)
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        env = dict(VOICEMYSTERY_TRIAL_PHASE="P2", VOICEMYSTERY_TRIAL_DIR=str(directory),
+                   VOICEMYSTERY_PROVIDER="openai", VOICEMYSTERY_MODEL="gpt-6-luna",
+                   VOICEMYSTERY_ALLOW_REAL_API="1")
+        with patch("bridge.trial_control._p2_directory", return_value=directory):
+            with self.assertRaises(ValueError):
+                TrialControl.from_environment(env | {"VOICEMYSTERY_TRIAL_DIR": str(directory.parent)},
+                                              self.config, continuation=grant)
+            control = TrialControl.from_environment(env, self.config, continuation=grant)
+            self.addCleanup(control.close)
+            self.assertTrue(control.begin_case(None, self.cancelled))
+            request = LLMRequest("test", GEN, "fixture", case_id="CASE-002")
+            self.assertIsNotNone(control.call(request, self.config, self.ask))
+            for _ in range(3):
+                self.assertIsNotNone(control.call(LLMRequest("review", REVIEW, "fixture", case_id="CASE-002"), self.config, self.ask))
+            self.assertIsNone(control.call(request, self.config, self.ask))
+            self.assertEqual((control.calls, self.ask.call_count), (11, 4))
+            rows = [json.loads(line) for line in (directory / "VM-6l-P2.jsonl").read_text().splitlines()]
+            self.assertEqual((rows[0]["prior_generator"], rows[0]["prior_reviewer"]), (6, 1))
+            self.assertEqual(rows[0]["prior_reserved_nano_usd"], 92_664_000)
+            self.assertEqual(rows[-1]["reason"], "call_limit")
+
+    def test_continuation_rejects_missing_or_wrong_id_at_each_stage(self):
+        from tests.unit.test_generated_scenario_validation import _fixture
+        from tests.unit.test_scenario_generation_pipeline import _reviews
+
+        fake = FakeLLM({GEN: [_success(_fixture().decode())], REVIEW: _reviews()})
+        from game.scenario_generation import ScenarioGenerationRequest
+        from game.scenario_generation_pipeline import run_scenario_generation
+        run_scenario_generation(ScenarioGenerationRequest("test", "CASE-002"), lambda: nullcontext(fake))
+        self.assertEqual([request.case_id for request in fake.calls], ["CASE-002"] * 4)
+        grant = P2Continuation("fake-review", "CASE-002", 1, 3)
+        for index, original in enumerate(fake.calls):
+            for case in (None, "CASE-003"):
+                with self.subTest(stage=index, case=case), TemporaryDirectory() as folder:
+                    env = dict(VOICEMYSTERY_TRIAL_PHASE="P2", VOICEMYSTERY_TRIAL_DIR=folder,
+                               VOICEMYSTERY_PROVIDER="openai", VOICEMYSTERY_MODEL="gpt-6-luna",
+                               VOICEMYSTERY_ALLOW_REAL_API="1")
+                    with patch("bridge.trial_control._p2_directory", return_value=Path(folder)):
+                        control = TrialControl.from_environment(env, self.config, continuation=grant)
+                    try:
+                        self.assertTrue(control.begin_case(None, Event()))
+                        ask = Mock(return_value=_response())
+                        for request in fake.calls[:index]:
+                            self.assertIsNotNone(control.call(request, self.config, ask))
+                        before = (control.calls, control.remaining)
+                        invalid = LLMRequest(original.request_id, original.role, original.prompt, case_id=case)
+                        self.assertIsNone(control.call(invalid, self.config, ask))
+                        self.assertTrue(control.stopped)
+                        self.assertIsNone(control.call(original, self.config, ask))
+                        self.assertEqual((control.calls, control.remaining), before)
+                        self.assertEqual(ask.call_count, index)
+                        rows = [json.loads(line) for line in (Path(folder) / "VM-6l-P2.jsonl").read_text().splitlines()]
+                        self.assertEqual(rows[-1]["reason"], "case_mismatch")
+                        self.assertEqual(sum(row["event"] == "reserved" for row in rows), index)
+                    finally:
+                        control.close()
+
+    def test_continuation_record_failure_and_wrong_case_stop_before_send(self):
+        grant = P2Continuation("fake-review", "CASE-002", 1, 3)
+        for failure in ("fsync", "case"):
+            directory = Path(self.enterContext(TemporaryDirectory()))
+            env = dict(VOICEMYSTERY_TRIAL_PHASE="P2", VOICEMYSTERY_TRIAL_DIR=str(directory),
+                       VOICEMYSTERY_PROVIDER="openai", VOICEMYSTERY_MODEL="gpt-6-luna",
+                       VOICEMYSTERY_ALLOW_REAL_API="1")
+            with patch("bridge.trial_control._p2_directory", return_value=directory):
+                control = TrialControl.from_environment(env, self.config, continuation=grant)
+                self.addCleanup(control.close)
+                self.assertTrue(control.begin_case(None, Event()))
+                if failure == "fsync":
+                    request = LLMRequest("test", GEN, "fixture", case_id="CASE-002")
+                    with patch("bridge.trial_control.os.fsync", side_effect=OSError), self.assertRaises(OSError):
+                        control.call(request, self.config, self.ask)
+                else:
+                    request = LLMRequest("test", GEN, "fixture", case_id="CASE-003")
+                    self.assertIsNone(control.call(request, self.config, self.ask))
+                self.assertTrue(control.stopped)
+                self.assertIsNone(control.call(request, self.config, self.ask))
+                self.ask.assert_not_called()
+                with self.assertRaises(FileExistsError):
+                    TrialControl.from_environment(env, self.config, continuation=grant)
 
     def test_p2_boundaries(self):
         self.begin()
@@ -136,13 +238,20 @@ class TrialLimitsTests(unittest.TestCase):
     def test_budget_and_input_fail_before_send(self):
         self.begin()
         self.trial.remaining = 3 * (8000 * 125 + 8192 * 500)
-        self.assertIsNotNone(self.send(prompt="a" * 13952))
+        limit = 2 * (8000 - generator_input("", generation_output()))
+        self.assertEqual(generator_input("a" * limit, generation_output()), 8000)
+        self.assertIsNotNone(self.send(prompt="a" * limit))
         self.assertEqual(self.trial.remaining, 0)
         self.assertIsNone(self.send(REVIEW))
         self.assertEqual(self.ask.call_count, 1)
         self.begin()
-        self.assertIsNone(self.send(prompt="a" * 13953))
+        self.assertIsNone(self.send(prompt="a" * (limit + 1)))
         self.assertEqual(self.ask.call_count, 1)
+        self.begin()
+        self.trial.remaining = 3 * (8000 * 125 + 8192 * 500) - 1
+        self.assertIsNone(self.send(prompt="a" * limit))
+        self.assertEqual(self.ask.call_count, 1)
+        self.assertEqual(self.trial.calls, 0)
 
     def test_missing_usage_retains_reservation_and_redacts(self):
         self.begin()
@@ -216,11 +325,12 @@ class TrialIPCIntegrationTests(unittest.TestCase):
         self.enterContext(patch.dict("os.environ", {"VOICEMYSTERY_ALLOW_REAL_API": "1"}))
         self.enterContext(patch("socket.socket", side_effect=AssertionError("Offline only")))
 
-    def setup_controller(self, fake, phase="P2"):
-        self.trial = TrialControl(phase, self.log)
+    def setup_controller(self, fake, phase="P2", *, trial=None):
+        self.trial = trial if trial is not None else _LegacyFakeTrial(phase, self.log)
         provider = FrameworkTextProvider(config=_config(), trial=self.trial)
 
-        def ask(request, *, max_output_tokens):
+        def ask(request, *, max_output_tokens, **kwargs):
+            self.assertEqual("structured_output" in kwargs, request.role is GEN)
             response = fake.generate(request)
             return _response(response.value, "stop" if response.status is ResultStatus.SUCCESS else "error")
 
@@ -251,10 +361,34 @@ class TrialIPCIntegrationTests(unittest.TestCase):
                   patch.object(session_ipc, "configured_stt") as stt,
                   patch.object(session_ipc, "configured_tts") as tts,
                   patch.object(session_ipc, "_read_requests", side_effect=lambda events: events.put(("eof", None)))):
-                self.assertEqual(session_ipc.main(store=self.store), 0)
+                self.assertEqual(session_ipc.main(store=self.store), 1)
+                grant = P2Continuation("fake-review", "CASE-002", 1, 3)
+                with patch("bridge.trial_control._p2_directory", return_value=Path(directory)):
+                    self.assertEqual(session_ipc.main(store=self.store, continuation=grant), 0)
                 stt.assert_not_called()
                 tts.assert_not_called()
                 self.assertEqual(session_ipc.main(store=self.store), 1)
+
+    def test_continuation_stops_at_first_rejection_without_saving(self):
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        env = dict(VOICEMYSTERY_TRIAL_PHASE="P2", VOICEMYSTERY_TRIAL_DIR=str(directory),
+                   VOICEMYSTERY_PROVIDER="openai", VOICEMYSTERY_MODEL="gpt-6-luna",
+                   VOICEMYSTERY_ALLOW_REAL_API="1")
+        grant = P2Continuation("fake-review", "CASE-002", 1, 3)
+        with patch("bridge.trial_control._p2_directory", return_value=directory):
+            control = TrialControl.from_environment(env, _config(), continuation=grant)
+        self.addCleanup(control.close)
+        fake = FakeLLM({GEN: [_success("{")]})
+        self.setup_controller(fake, trial=control)
+        self.assertIsNone(self.send("new_generated_game", {"conditions": {}}))
+        self.assertEqual(self.terminal()["payload"]["code"], "cancelled")
+        self.assertTrue(control.stopped)
+        self.assertEqual((fake.call_count, control.calls), (1, 8))
+        self.assertFalse(list(self.store._root.rglob("*.json")))
+        rows = [json.loads(line) for line in (directory / "VM-6l-P2.jsonl").read_text().splitlines()]
+        self.assertEqual(rows[-1]["reason"], "diagnostic_rejected")
+        self.assertEqual(rows[-2]["action"], "stop")
+        self.assertEqual(self.send("new_generated_game", {"conditions": {}}, "next")["payload"]["code"], "cancelled")
 
     def test_quality_retry_then_adoption(self):
         from tests.unit.test_generated_scenario_validation import _fixture

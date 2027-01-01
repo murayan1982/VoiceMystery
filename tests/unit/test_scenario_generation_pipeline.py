@@ -72,6 +72,7 @@ class GenerationPipelineTests(unittest.TestCase):
                 self.assertEqual(result.candidate.fairness_route, result.candidate.route)
                 self.assertEqual(len(result.candidate.evidence), 4)
                 self.assertEqual([call.role for call in self.fake.calls], [_GENERATE, _REVIEW, _REVIEW, _REVIEW])
+                self.assertEqual([call.case_id for call in self.fake.calls], ["CASE-" + number] * 4)
 
     def test_diagnostics_preserve_validation_codes(self):
         asset = json.loads(_fixture())
@@ -152,7 +153,7 @@ class GenerationPipelineTests(unittest.TestCase):
                                            ValidationCategory.FAIRNESS, ValidationCategory.DISCLOSURE))
         prompts = [call.prompt for call in self.fake.calls if call.role is _GENERATE]
         for prompt, categories in zip(prompts, [[], *[[item.value] for item in result.failures]]):
-            self.assertIn("再生成時の検証エラー分類\n" + json.dumps(categories), prompt)
+            self.assertIn("前回の検証エラー分類 " + json.dumps(categories), prompt)
 
     def test_failed_generation_responses(self):
         for reply, category in (
