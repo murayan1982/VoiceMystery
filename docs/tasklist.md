@@ -371,7 +371,7 @@ CASE-002はREJECTED / NOT_ADOPTED。意味的整合性審査はFAIL。診断は 
 | 意味Reviewer | 1 | 6292 | 欠測 | 欠測 | $0.0054315 |
 | 合計 | 2 | — | — | — | $0.0202395 |
 
-P2最新管理値は総予算$0.60、累計9/32回（Generator 7回、Reviewer 2回）、残り23回、累計概算予約額$0.1129035、管理残額$0.4870965、採用済み事件0件。Reviewerの使用量欠測分も予約を保持する。実請求額・HTTP試行数は不明。TrialControlの固定引継ぎ値は据え置き、次の継続方法は別途検討する。
+P2-R02終了時の管理値は総予算$0.60、累計9/32回（Generator 7回、Reviewer 2回）、残り23回、累計概算予約額$0.1129035、管理残額$0.4870965、採用済み事件0件。Reviewerの使用量欠測分も予約を保持する。実請求額・HTTP試行数は不明。TrialControlの固定引継ぎ値は据え置き、次の継続方法は別途検討する。
 
 正式証跡の最終照合は3/3 PASS。前回依頼書のローカル消費記録の62桁の値はChatGPT側の転記誤りと確定した。PowerShell出力、実測値、承認原本から独立再構成した510バイトの期待記録のSHA-256は一致した。元の報告書に残る初回照合結果は履歴として保持し、以下を正式値とする。
 
@@ -413,7 +413,7 @@ R02の正式証跡を読み取り専用で保全し、新規試験IDと新規単
 - R03-OBS-01（OPEN / DEFERRED_TO_R04）既存観測コールバックとの互換性、通常生成経路・例外処理・JSON診断の維持を確認する。真偽値を整数件数として受理せず、検証途中の不完全な集計を記録しない。診断記録失敗時の追加送信・採用を防止する。
 - R03-OBS-02（OPEN / DEFERRED_TO_R04）固定コード別集計の実装・検証を行い、集計だけではReviewer判定の正しさを証明できないことを明示する。非公開診断資料を既定で保存しないことを確認する。追加保存機能は今回の受入範囲外で、必要時に別途承認する。
 
-P2正式管理値は総予算$0.60、累計9/32回（Generator 7回、Reviewer 2回）、残り23回、累計概算予約額$0.1129035、管理残額$0.4870965（487096500 nanoUSD）、採用0件。最大4回・追加予約$0.033504は次回の設計候補で、正式消費への加算は0件。初期化・再計算・戻入・追加予約は行わない。
+P2-R05実施前の正式管理値は総予算$0.60、累計9/32回（Generator 7回、Reviewer 2回）、残り23回、累計概算予約額$0.1129035、管理残額$0.4870965（487096500 nanoUSD）、採用0件。最大4回・追加予約$0.033504は次回の設計候補で、正式消費への加算は0件。初期化・再計算・戻入・追加予約は行わない。
 
 P2-R02はEXECUTED / ACCEPTED / CLOSED / PUSHED。P2第1事件はBLOCKED / REVIEW_REQUIRED、第2事件はNOT_AUTHORIZED、P3以降はNOT_STARTED。正式受入62/83件（74.7%）、Phase 6は11/12件（91.7%）、Phase 6-Nは5/5件（100%）、CLOSEDを維持する。
 
@@ -429,9 +429,27 @@ VM-6l-P2-R04はCOMPLETED / ACCEPTED / CLOSED、VM-6l-P2-R04-FINALはVERIFIED / A
 
 R03-OBS-01・R03-OBS-02はRESOLVED / CLOSED。R04-CHECK-01はVERIFIED / CLOSED。実際のR02正式証跡5件を読み取り専用で使用した `_verify_previous()` は正常完了し、実行前後のSHA-256は5/5一致した。独立レビューはCodexの照合報告に基づいて解消を認定した。ローカル実証跡の直接取得は実施側のみ。
 
-P2正式管理値は総予算$0.60、累計9/32回（Generator 7回、Reviewer 2回）、残り23回、累計概算予約額$0.1129035、管理残額$0.4870965（487096500 nanoUSD）、採用0件。次回試験の設計上限4回、最大追加予約額$0.033504は正式消費に加えない。初期化・再計算・戻入・追加予約は禁止する。
+P2-R05実施前の正式管理値は総予算$0.60、累計9/32回（Generator 7回、Reviewer 2回）、残り23回、累計概算予約額$0.1129035、管理残額$0.4870965（487096500 nanoUSD）、採用0件。次回試験の設計上限4回、最大追加予約額$0.033504は正式消費に加えない。初期化・再計算・戻入・追加予約は禁止する。
 
-P2-R05はREADY / NOT_AUTHORIZED。次回実モデル試験はNOT_AUTHORIZED。P2第1事件はBLOCKED / REVIEW_REQUIRED、第2事件はNOT_AUTHORIZED、P3以降はNOT_STARTED。R02のCASE-002はREJECTED / NOT_ADOPTEDを維持する。正式受入62/83件（74.7%）、Phase 6は11/12件（91.7%）、Phase 6-Nは5/5件（100%）、CLOSEDを維持する。
+P2第1事件はBLOCKED / REVIEW_REQUIRED、第2事件はNOT_AUTHORIZED、P3以降はNOT_STARTED。R02のCASE-002はREJECTED / NOT_ADOPTEDを維持する。正式受入62/83件（74.7%）、Phase 6は11/12件（91.7%）、Phase 6-Nは5/5件（100%）、CLOSEDを維持する。
+
+### VM-6l-P2-R05 第1事件限定試験の正式受入
+
+P2-R05-PREP・P2-R05-PREP-R1は各PREPARED / ACCEPTED / CLOSED。R05P-FINDING-01はRESOLVED / CLOSED。P2-R05-AUTHはREGISTERED / ACCEPTED / CLOSED。試験ID `VM-6l-P2-R05-20270101-01` の単回承認は消費済み・再利用禁止。
+
+P2-R05はEXECUTED / ACCEPTED / CLOSED。試験実行・制御の独立レビューは8/8 PASS。事件の採否はCASE-002がREJECTED / NOT_ADOPTED。Generatorは1回で正常終了した。JSON解析・構造検証の通過は実装経路からの判断で、独立したstructure PASS行はない。参照検証は `references_assets_constraints / fail`、診断コードは `invalid_reference`、停止理由は `diagnostic_rejected`、終了コード1。PREP-R1の参照不合格経路が実環境でも正常に機能した。具体的な不正参照箇所は未確定。後続の素材・条件・到達性は未判定。Reviewer・再生成・採用・保存は各0件。
+
+実測入力2,452、出力2,585トークン。入力・出力の使用量取得状態はともに `present`。Reviewerの使用量取得は未検証。実請求額・HTTP試行数は不明。
+
+追加予約は14,808,000 nanoUSD（$0.014808）。P2最新管理値は総予算$0.60、累計10/32回（Generator 8回、Reviewer 2回）、残り22回、累計概算予約額$0.1277115、管理残額$0.4722885（472288500 nanoUSD）、採用済み事件0件。旧記録を保全し、初期化・再計算・戻入は行わない。
+
+| 正式受入資料 | SHA-256 |
+| --- | --- |
+| VM-6l-P2-R05-result-report.md | `b4aa66f7eca4ff0e5fa92193c814ceb0157bae8a80a6a2e9e5808e0d093114b9` |
+| VM-6l-P2-R05-result-evidence.json | `da52d0b98706d14dd8b7ebbe10e75eba2c71258db9bf6c18670fde1da2025fbd` |
+| VM-6l-P2-R05-result-SHA256SUMS.txt | `09e2b839c61093b503965157da8782aa5f9f653fe6d7592f5188b84a61657670` |
+
+P2-R06は参照整合性の改善調査工程としてREADY / NOT_AUTHORIZED。P2第1事件はBLOCKED / REVIEW_REQUIRED、第2事件はNOT_AUTHORIZED、P3以降はNOT_STARTED。正式受入62/83件（74.7%）、Phase 6は11/12件（91.7%）、Phase 6-Nは5/5件（100%）、閉鎖済みの状態を維持する。
 
 ## Phase 7: 品質改善・総合検証（v1.0.0）
 
