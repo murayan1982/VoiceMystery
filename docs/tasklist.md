@@ -355,9 +355,38 @@ VM-6N-05およびPhase 6-NはCOMPLETED / ACCEPTED / CLOSED。独立レビューA
 
 VM-6l-P2-STRUCTURED-OUTPUT-PREPはAC-SO-01〜08の8/8 PASS、独立レビューPASSを受入記録に反映した。削除済み原本に代えて、既存報告書・承認記録の引継ぎ内容、VM-6N-01報告書、FW最終受入台帳（コミット `177c7298c8881d0f01a7454a3e23249a107dc9a2`、docs/v620_tasklist.md 147・229行）を使用する。削除済みの調査原本・試験報告書・継続ログは再照合できず、試行単位の内訳は原本から再検証できない。構造化出力の実装や14キーSchemaの実サービス受理は後続工程の対象。
 
-P2最新管理値は総予算$0.60、累計7/32回（Generator 6回、Reviewer 1回）、残り25回、累計概算予約額$0.092664、管理残額$0.507336、採用済み事件0件。実請求額は未確認。先行記録の6/32回は当時の履歴として保持する。管理枠の初期化・再計算を禁止し、FWの試験予算と分離する。
+VM-6l-P2-R02実施前のP2管理値は総予算$0.60、累計7/32回（Generator 6回、Reviewer 1回）、残り25回、累計概算予約額$0.092664、管理残額$0.507336、採用済み事件0件。実請求額は未確認。先行記録の6/32回は当時の履歴として保持する。管理枠の初期化・再計算を禁止し、FWの試験予算と分離する。
 
 VM-6l-P2-CASE-01はBLOCKED / REVIEW_REQUIRED。診断再試験・第2事件はNOT_AUTHORIZED、P3・Phase 7以降はNOT_STARTED。実モデル再試験には継続枠の引継ぎ方法の確定と別途承認が必要。VM-6c-OBS-01はRESOLVED / CLOSED、M01-OBS-01・02は継続管理。AC-M03-07はNOT_RUN / DEFERRED、VM-7fで実施しVM-7kで結果を確認する。
+
+### VM-6l-P2-R02 限定実モデル試験の正式受入
+
+独立レビュー合格によりVM-6l-P2-R02はEXECUTED / ACCEPTED / CLOSED。試験IDは `VM-6l-P2-R02-20270101-01`。試験実行・制御はPASS。対象はCASE-002、空条件、OpenAI gpt-6-luna。Structured Outputsの実サービス受理、Generator正常終了、JSON構造、参照・素材・生成条件、実ターン到達性は各PASS。
+
+CASE-002はREJECTED / NOT_ADOPTED。意味的整合性審査はFAIL。診断は `category=semantic_consistency`、`code=semantic_inconsistency`、`reviewer=rejected`、`action=stop`。具体的な矛盾箇所は保存されておらず、Reviewerの誤判定の可能性を含め実際の不合格理由は未確定。公平性・漏洩防止審査はNOT_RUN。停止理由は `diagnostic_rejected`、終了コード1。再生成・採用・保存なし。単回承認はCONSUMED / REUSE_PROHIBITED。
+
+| 役割 | 呼出し | 入力見積り | 実測入力 | 実測出力 | 概算予約額 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Generator | 1 | 6720 | 2452 | 2381 | $0.014808 |
+| 意味Reviewer | 1 | 6292 | 欠測 | 欠測 | $0.0054315 |
+| 合計 | 2 | — | — | — | $0.0202395 |
+
+P2最新管理値は総予算$0.60、累計9/32回（Generator 7回、Reviewer 2回）、残り23回、累計概算予約額$0.1129035、管理残額$0.4870965、採用済み事件0件。Reviewerの使用量欠測分も予約を保持する。実請求額・HTTP試行数は不明。TrialControlの固定引継ぎ値は据え置き、次の継続方法は別途検討する。
+
+正式証跡の最終照合は3/3 PASS。前回依頼書のローカル消費記録の62桁の値はChatGPT側の転記誤りと確定した。PowerShell出力、実測値、承認原本から独立再構成した510バイトの期待記録のSHA-256は一致した。元の報告書に残る初回照合結果は履歴として保持し、以下を正式値とする。
+
+| 証跡 | SHA-256 |
+| --- | --- |
+| 正式ログ | `6d2765ef1ba1cbbd233bdf80703b3e8901b4691c9f19ab1ff2b298e462db7610` |
+| 外部消費記録 | `a636d0198253cf40d3b0e3c7a8c5f90e0d43c171194d7867a4007d0eb13bcbd7` |
+| ローカル消費記録 | `9069f11e1d8e99deeefdffcc2b61b4a6ad2beab002315072a5672cf96452fd1c` |
+| VM-6l-P2-R02-result-report.md | `c9ef7c761dbce20eeb887b1c59c17d4be684f247ea46555beacaf69411aa9467` |
+| VM-6l-P2-R02-result-evidence.json | `32a5878753b3f0e87cf6a748156dd2249385f89fb0bc02deae64c0f070a6f8be` |
+| VM-6l-P2-R02-result-SHA256SUMS.txt | `b0c8b826029353c2a1089088fe92d90ac332ff96c261cfac303f4ad5282f6a1f` |
+
+P2第1事件はBLOCKED / REVIEW_REQUIRED、第2事件はNOT_AUTHORIZED、P3以降はNOT_STARTED。VM-6lは継続中。正式受入62/83件（74.7%）、Phase 6は11/12件（91.7%）、Phase 6-Nは5/5件（100%）を維持する。
+
+P2-R03はREADY / NOT_AUTHORIZED。予定は意味審査不合格の既存診断経路の調査、許可された固定診断情報の保全方法、9/32回からの安全な継続管理方法の検討、次回限定試験計画の立案。次の実モデル試験はNOT_AUTHORIZED。正式ログ・消費記録・承認原本は保全し、削除・初期化・再利用を禁止する。
 
 ## Phase 7: 品質改善・総合検証（v1.0.0）
 
