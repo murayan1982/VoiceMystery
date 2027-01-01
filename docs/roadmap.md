@@ -206,4 +206,33 @@ P2最新管理値は総予算$0.60、累計9/32回（Generator 7回、Reviewer 2
 
 P2第1事件はBLOCKED / REVIEW_REQUIRED、第2事件はNOT_AUTHORIZED、P3以降はNOT_STARTED。VM-6lは継続中。正式受入62/83件（74.7%）、Phase 6は11/12件（91.7%）、Phase 6-Nは5/5件（100%）を維持する。
 
-P2-R03はREADY / NOT_AUTHORIZED。予定は意味審査不合格の既存診断経路の調査、許可された固定診断情報の保全方法、9/32回からの安全な継続管理方法の検討、次回限定試験計画の立案。次の実モデル試験はNOT_AUTHORIZED。正式ログ・消費記録・承認原本は保全し、削除・初期化・再利用を禁止する。
+P2-R03の調査・設計対象。予定は意味審査不合格の既存診断経路の調査、許可された固定診断情報の保全方法、9/32回からの安全な継続管理方法の検討、次回限定試験計画の立案。次の実モデル試験はNOT_AUTHORIZED。正式ログ・消費記録・承認原本は保全し、削除・初期化・再利用を禁止する。
+
+### VM-6l-P2-R03 意味審査の診断・継続方式の正式受入
+
+VM-6l-P2-R03はCOMPLETED / ACCEPTED / CLOSED。AC-P2R03-01〜08は自己判定8/8 PASS、独立レビュー8/8 PASS。修正必須指摘・未解決の受入阻害指摘は各0件。後続確認2件はR04で扱う。
+
+独立レビューでは成果物3件のSHA-256、GitHub正式基点 `64b90d28f581a44c2fb0dca7c97d9a3e7f134bb8` の関連ソース、FW v6.2.0正式リリース対象ソース、R02共有証跡、予約額の計算を確認した。ローカル原本と保全対象の評価は実施側の照合証跡に基づく。
+
+| 成果物 | SHA-256 |
+| --- | --- |
+| VM-6l-P2-R03-investigation-report.md | `fb4e530c1a6cc64366b1134a714db62328cf5d717937e04a8a252189f1274449` |
+| VM-6l-P2-R03-continuation-design.md | `95cacf6ae457c7d7c63d279de5ff683aefed7606b20ceb2bf934822b50a6afab` |
+| VM-6l-P2-R03-SHA256SUMS.txt | `fa34616d7bd2cd9df7eceadc0cf0ea29a5a27ef46a9f1809ef460b6cb35430ba` |
+
+R02の意味審査は形式・参照検証を通った `inconsistent` 判定で不合格となった。現行の `_verdict()` は検証済みの `findings` を保持せず、判定文字列だけを返す。具体的な事実矛盾の有無とReviewerの誤判定の有無は未確定。CASE-002はREJECTED / NOT_ADOPTEDを維持する。
+
+検証済み指摘の総件数と固定6コード別件数を構造化診断として記録する設計を受入した。対象は `truth_fact_conflict`、`fact_conflict`、`timeline_conflict`、`testimony_truthfulness_conflict`、`clue_conflict`、`narrative_conflict`。既存の審査基準、Schema、プロンプト、採否判定を維持する。通常ログへの候補本文、関連ID、参照集合、応答原文、秘密情報の記録は禁止する。
+
+FWの構造化出力経路は `include_usage=True` を指定し、通常生成経路には同指定がない。R02の使用量欠測との直接の因果関係は未確定。FWの追加改修なしでVoiceMystery側が欠測状態を分類する設計を受入した。
+
+R02の正式証跡を読み取り専用で保全し、新規試験IDと新規単回承認を用いる継続方式を受入した。前回終端ハッシュで重複分岐を防ぎ、専用ログと消費記録を排他作成する。9/32回から継続し、書込み異常、照合不一致、取消時は停止する。消費済み承認の再利用は禁止する。
+
+#### R04の必須確認事項
+
+- R03-OBS-01（OPEN / DEFERRED_TO_R04）既存観測コールバックとの互換性、通常生成経路・例外処理・JSON診断の維持を確認する。真偽値を整数件数として受理せず、検証途中の不完全な集計を記録しない。診断記録失敗時の追加送信・採用を防止する。
+- R03-OBS-02（OPEN / DEFERRED_TO_R04）固定コード別集計の実装・検証を行い、集計だけではReviewer判定の正しさを証明できないことを明示する。非公開診断資料を既定で保存しないことを確認する。追加保存機能は今回の受入範囲外で、必要時に別途承認する。
+
+P2正式管理値は総予算$0.60、累計9/32回（Generator 7回、Reviewer 2回）、残り23回、累計概算予約額$0.1129035、管理残額$0.4870965（487096500 nanoUSD）、採用0件。最大4回・追加予約$0.033504は次回の設計候補で、正式消費への加算は0件。初期化・再計算・戻入・追加予約は行わない。
+
+P2-R02はEXECUTED / ACCEPTED / CLOSED / PUSHED。P2-R04はREADY / NOT_AUTHORIZED、P2-R05と次回実モデル試験はNOT_AUTHORIZED。P2第1事件はBLOCKED / REVIEW_REQUIRED、第2事件はNOT_AUTHORIZED、P3以降はNOT_STARTED。正式受入62/83件（74.7%）、Phase 6は11/12件（91.7%）、Phase 6-Nは5/5件（100%）、CLOSEDを維持する。
