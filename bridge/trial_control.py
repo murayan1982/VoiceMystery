@@ -12,8 +12,8 @@ from pathlib import Path
 from threading import Event, RLock
 from time import monotonic
 
-from bridge.provider_contract import LLMRole
-from game.scenario_generation_prompt import _SCHEMA_SHA256, generation_format, generation_output
+from bridge.provider_contract import LLMRole, PROSE_METHOD
+from game.scenario_generation_prompt import _SCHEMA_SHA256, generation_format, generator_options, PROSE_FORMAT_SHA256
 from game.scenario_semantic_review import _CODES
 from game.scenario_validation import reference_diagnostic as safe_reference
 
@@ -40,8 +40,8 @@ def estimate_input(prompt: str) -> int:
     return 1024 + (len(prompt) + 2 * non_ascii + 1) // 2
 
 
-def generator_input(prompt: str, options: dict) -> int:
-    estimate = estimate_input(prompt + generation_format(options))
+def generator_input(prompt: str, options: dict, method=None) -> int:
+    estimate = estimate_input(prompt + generation_format(options, method))
     if estimate > _INPUT_LIMIT:
         raise ValueError("input_limit")
     return estimate
@@ -61,9 +61,15 @@ class P2Continuation:
     base: str | None = None
     number: int = 1
     confirmed_previous: bool = False
+    method: str | None = None
+    private_diagnostics: bool = False
     _consumed: bool = field(default=False, init=False, repr=False, compare=False)
 
     def __post_init__(self):
+        if (self.method not in (None, PROSE_METHOD) or type(self.private_diagnostics) is not bool
+                or (self.private_diagnostics and self.method != PROSE_METHOD)
+                or (self.method == PROSE_METHOD and self.number != 1)):
+            raise ValueError("invalid generation scope")
         if (type(self.trial_id) is not str or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", self.trial_id)
                 or type(self.number) is not int or not 1 <= self.number <= 3
                 or type(self.confirmed_previous) is not bool or self.confirmed_previous != (self.number > 1)
@@ -262,13 +268,54 @@ def _verify_r08(directory, authority, ledger):
         raise ValueError("P2 R08 predecessor mismatch")
 
 
-def _log_name(number):
-    return f"{_BATCH_NAME}-{number}.jsonl"
+_PROSE_BATCH = "VM-6l-P2-prose"
+_R11_LOGS = ('ec17303634940e23d05d95a2ea6b92ae8051f4bfc3feed43654126988780ad9f', 'a79c9c8cfab8d83e88908fb11d7c7303328fe1f6a9895ea382b14975671b61e8', '95d04524eca7acac81d9aaab5d1da06c38ab61faa8f5c9f5a4b77271e6299902')
+_R11_RECEIPTS = ('a20b691e80fda22319973eff1f3f68e97a995466b201afa37a501529811ace19', '14ca7a034439cba2de39596e69c6edcb0d84a006f5872afb7a9ecc23c66078d1', 'd1ad0691aa37668140b8963745c7cc1d911e711b6a479f186016189ad356edef')
+_R11_BALANCE = (16, 401_783_250, 12, 4, 198_216_750)
 
 
-def _asset_pins():
+def _batch_name(grant):
+    return _PROSE_BATCH if grant.method == PROSE_METHOD else _BATCH_NAME
+
+
+def _log_name(number, grant=None):
+    name = _BATCH_NAME if grant is None else _batch_name(grant)
+    return f"{name}-{number}.jsonl"
+
+
+def _asset_pins(method=None):
     root = Path(__file__).resolve().parents[1]
-    return {name: sha256((root / name).read_bytes()).hexdigest() for name in _ASSETS}
+    assets = _ASSETS
+    if method == PROSE_METHOD:
+        assets += ("game/scenario_prose.py", "game/scenario_skeleton.py",
+                   "game/game_session.py", "bridge/private_diagnostics.py")
+    return {name: sha256((root / name).read_bytes()).hexdigest() for name in assets}
+
+
+def _verify_r11(directory, authority, ledger, logs, local, allowed):
+    """Pin the closed batch as history. Never reauthorize its IDs or replay its reservations."""
+    approval = f"{_BATCH_NAME}.approval.json"
+    registration = f"{_BATCH_NAME}.registration.json"
+    raw = _read(authority / approval, "f7dd4cf34cfd796fe0e74a772d812556b44a577a56b41e813945635d77a2b47d")
+    _read(ledger / registration, "12521d4d82461a05d705ebfd1246f2c6f383ba5aee9ae7a0a4ceaac90aa627be")
+    local.add(approval)
+    allowed.add(registration)
+    previous = _R08_SHA256["log"]
+    for number, (digest, receipt) in enumerate(zip(_R11_LOGS, _R11_RECEIPTS), 1):
+        name = f"{_BATCH_NAME}-{number}"
+        branch = f"{previous}.next.consumed.json"
+        seal = f"{name}.rejected.json"
+        _read(directory / f"{name}.jsonl", digest)
+        _read(authority / f"{name}.consumed", receipt)
+        _read(ledger / branch, receipt)
+        _regular(ledger / seal)
+        if (ledger / seal).read_bytes() != _canonical(dict(log_sha256=digest, receipt_sha256=receipt)):
+            raise ValueError("P2 R11 seal mismatch")
+        logs.add(f"{name}.jsonl")
+        local.add(f"{name}.consumed")
+        allowed.update((branch, seal))
+        previous = digest
+    return json.loads(raw)["trial_ids"]
 
 
 def _check_deadline(expires):
@@ -284,8 +331,9 @@ def _batch(grant, authority, ledger):
                        for value in (grant.approval_sha256, grant.launcher_sha256, grant.previous_sha256))
             or type(grant.base) is not str or not re.fullmatch(r"[0-9a-f]{40}", grant.base)):
         raise ValueError("new P2 approval required")
-    approval = authority / f"{_BATCH_NAME}.approval.json"
-    registration = ledger / f"{_BATCH_NAME}.registration.json"
+    name = _batch_name(grant)
+    approval = authority / f"{name}.approval.json"
+    registration = ledger / f"{name}.registration.json"
     raw = _read(approval, grant.approval_sha256)
     scope = json.loads(raw)
     ids = scope.get("trial_ids")
@@ -302,6 +350,12 @@ def _batch(grant, authority, ledger):
                     per_trial_nano_usd=_ADDITIONAL_LIMIT, input_limit=8000, generator_output_limit=8192,
                     reviewer_output_limit=2048, previous_sha256=_R08_SHA256["log"],
                     launcher_sha256=grant.launcher_sha256, schema_sha256=_SCHEMA_SHA256, assets=_asset_pins())
+    if grant.method == PROSE_METHOD:
+        if len(ids) != 1:
+            raise ValueError("one prose trial required")
+        expected.update(format="VM-P2-prose-v1", method=PROSE_METHOD, skeleton_version="study-transfer-v1",
+                        private_diagnostics=grant.private_diagnostics, previous_sha256=_R11_LOGS[-1],
+                        schema_sha256=PROSE_FORMAT_SHA256, assets=_asset_pins(grant.method))
     if raw != _canonical(expected):
         raise ValueError("P2 approval scope mismatch")
     _regular(registration)
@@ -338,7 +392,8 @@ class _Balance:
 
 
 def _start_fields(grant, number, trial_id, previous, balance):
-    return dict(number=number, trial_id=trial_id, case_id=grant.case_id, previous_sha256=previous,
+    details = dict(method=grant.method, private_diagnostics=grant.private_diagnostics) if grant.method else {}
+    return dict(number=number, trial_id=trial_id, case_id=grant.case_id, previous_sha256=previous, **details,
                 approval_sha256=grant.approval_sha256, base=grant.base, prior_generator=balance.generator,
                 prior_reviewer=balance.reviewer, prior_reserved_nano_usd=balance.reserved,
                 adopted=0, generator_limit=1, reviewer_limit=3)
@@ -359,6 +414,10 @@ def _rejected_log(data, grant, number, trial_id, previous, balance):
     stages = [row["stage"] for row in validations]
     order = ["generation", "structure", "references_assets_constraints", "reachability",
              "semantic", "fairness", "disclosure"]
+    if grant.method and stages == ["generation"] and rows[-2]["code"] not in {
+            "invalid_prose_bytes", "invalid_prose_fields", "invalid_prose_text",
+            "invalid_prose_json", "duplicate_prose_field"}:
+        raise ValueError("P2 generation failure not continuable")
     if stages != order[:len(stages)] and stages != ["generation", "references_assets_constraints"]:
         raise ValueError("invalid P2 validation order")
     for row in rows[1:]:
@@ -390,8 +449,9 @@ def _rejected_log(data, grant, number, trial_id, previous, balance):
     count = calls - balance.calls
     spent = balance.remaining - remaining
     expected_calls = 1 + max(0, order.index(stages[-1]) - 3)
+    initial = _Balance(*_R11_BALANCE) if grant.method else _Balance()
     if (pending is not None or count != expected_calls or spent > _ADDITIONAL_LIMIT
-            or calls - _PRIOR_CALLS > _BATCH_CALLS or _PRIOR_REMAINING - remaining > _BATCH_RESERVE):
+            or calls - initial.calls > _BATCH_CALLS or initial.remaining - remaining > _BATCH_RESERVE):
         raise ValueError("P2 batch limit")
     return _Balance(calls, remaining, balance.generator + 1, balance.reviewer + count - 1, balance.reserved + spent)
 
@@ -404,18 +464,24 @@ def _verify_scope(grant: P2Continuation, *, consumed: bool, starting: bool = Fal
     _verify_r05(directory, authority, ledger)
     _verify_r08(directory, authority, ledger)
     scope, registration = _batch(grant, authority, ledger)
+    name = _batch_name(grant)
     logs = {"VM-6l-P2.jsonl", "VM-6l-P2-next.jsonl", "VM-6l-P2-after-r05.jsonl"}
     local = {f"{name}.{suffix}" for name in ("VM-6l-P2-R02", "VM-6l-P2-next", "VM-6l-P2-after-r05")
              for suffix in ("approval.json", "consumed")}
-    local.add(f"{_BATCH_NAME}.approval.json")
+    local.add(f"{name}.approval.json")
     allowed = {f"{_R02_ID}.registration.json", f"{_R02_ID}.consumed.json", f"{_R05_ID}.registration.json",
-               f"{_R08_ID}.registration.json", f"{_BATCH_NAME}.registration.json",
+               f"{_R08_ID}.registration.json", f"{name}.registration.json",
                _R02_SHA256["log"] + ".next.consumed.json", _R05_SHA256["log"] + ".next.consumed.json"}
     previous, balance = _R08_SHA256["log"], _Balance()
+    if grant.method == PROSE_METHOD:
+        prior_ids = _verify_r11(directory, authority, ledger, logs, local, allowed)
+        if grant.trial_id.casefold() in {item.casefold() for item in prior_ids}:
+            raise ValueError("P2 trial ID already used")
+        previous, balance = _R11_LOGS[-1], _Balance(*_R11_BALANCE)
     for number, trial_id in enumerate(scope["trial_ids"][:grant.number - 1], 1):
         branch = ledger / f"{previous}.next.consumed.json"
         receipt = _read_receipt(branch, _receipt(grant, registration, number, trial_id, previous))
-        copy = authority / f"{_BATCH_NAME}-{number}.consumed"
+        copy = authority / f"{name}-{number}.consumed"
         _regular(copy)
         if copy.read_bytes() != receipt:
             raise ValueError("P2 local receipt mismatch")
@@ -424,7 +490,7 @@ def _verify_scope(grant: P2Continuation, *, consumed: bool, starting: bool = Fal
         data = log.read_bytes()
         balance = _rejected_log(data, grant, number, trial_id, previous, balance)
         previous = sha256(data).hexdigest()
-        seal = ledger / f"{_BATCH_NAME}-{number}.rejected.json"
+        seal = ledger / f"{name}-{number}.rejected.json"
         _regular(seal)
         if seal.read_bytes() != _canonical(dict(log_sha256=previous, receipt_sha256=sha256(receipt).hexdigest())):
             raise ValueError("P2 result mismatch")
@@ -439,11 +505,11 @@ def _verify_scope(grant: P2Continuation, *, consumed: bool, starting: bool = Fal
         allowed.add(branch.name)
         record = _read_receipt(branch, record)
     if starting or finishing:
-        logs.add(_log_name(grant.number))
+        logs.add(_log_name(grant.number, grant))
     if finishing:
-        local.add(f"{_BATCH_NAME}-{grant.number}.consumed")
+        local.add(f"{name}-{grant.number}.consumed")
     if finishing:
-        copy = authority / f"{_BATCH_NAME}-{grant.number}.consumed"
+        copy = authority / f"{name}-{grant.number}.consumed"
         _regular(copy)
         if copy.read_bytes() != record:
             raise ValueError("P2 local receipt mismatch")
@@ -455,14 +521,15 @@ def _verify_scope(grant: P2Continuation, *, consumed: bool, starting: bool = Fal
 
 def seal_p2_rejection(grant):
     """Called by the trusted launcher only after clean IPC shutdown and verified non-adoption."""
+    name = _batch_name(grant)
     _, record, balance, _ = _verify_scope(grant, consumed=True, finishing=True)
     directory, ledger = _p2_directory(), _ledger_directory()
-    log = directory / _log_name(grant.number)
+    log = directory / _log_name(grant.number, grant)
     _regular(log)
     data = log.read_bytes()
     _rejected_log(data, grant, grant.number, grant.trial_id, grant.previous_sha256, balance)
     digest = sha256(data).hexdigest()
-    _exclusive(ledger / f"{_BATCH_NAME}-{grant.number}.rejected.json",
+    _exclusive(ledger / f"{name}-{grant.number}.rejected.json",
                _canonical(dict(log_sha256=digest, receipt_sha256=sha256(record).hexdigest())))
     return digest
 
@@ -534,15 +601,35 @@ class TrialControl:
         else:
             self._record("start")
 
+    @property
+    def generation_method(self):
+        return self._continuation.method if self._continuation is not None else None
+
+    def prose_diagnostics(self, store_root):
+        """Authorize before opening the provider, including when private capture is disabled."""
+        with self._lock:
+            if (self.phase != "P2" or self.generation_method != PROSE_METHOD or self.case is None
+                    or not self.authorize()):
+                self.stop("method_mismatch")
+                raise ValueError("prose trial unavailable")
+            if not self._continuation.private_diagnostics:
+                return None
+            try:
+                from bridge.private_diagnostics import PrivateDiagnostics
+                return PrivateDiagnostics(self._continuation, store_root)
+            except Exception:
+                self.stop("diagnostic_unavailable")
+                raise ValueError("diagnostic_unavailable") from None
+
     def _start_p2(self):
         grant = self._continuation
         if (type(grant) is not P2Continuation or not grant._consumed
                 or getattr(self._stream, "mode", None) != "x"
-                or Path(self._stream.name) != _p2_directory() / _log_name(grant.number)):
+                or Path(self._stream.name) != _p2_directory() / _log_name(grant.number, grant)):
             raise ValueError("P2 requires an exclusive next ledger")
         object.__setattr__(grant, "_consumed", False)
         _, record, balance, self._scope = _verify_scope(grant, consumed=True, starting=True)
-        _exclusive(_p2_directory().parent / "trial-authority" / f"{_BATCH_NAME}-{grant.number}.consumed", record)
+        _exclusive(_p2_directory().parent / "trial-authority" / f"{_batch_name(grant)}-{grant.number}.consumed", record)
         self._receipt_bytes = record
         self._opening = balance
         self.calls = balance.calls
@@ -577,7 +664,7 @@ class TrialControl:
             if not continuation._consumed:
                 raise ValueError("P2 approval was not consumed in this process")
             _verify_scope(continuation, consumed=True)
-            name = _log_name(continuation.number)
+            name = _log_name(continuation.number, continuation)
         stream = (directory / name).open("x", encoding="utf8")
         try:
             return cls(phase, stream, continuation=continuation)
@@ -731,7 +818,8 @@ class TrialControl:
         if self._continuation is not None:
             if not self._batch_active():
                 return None
-            if self.calls - self._opening.calls >= 4 or self.calls - _PRIOR_CALLS >= self._scope["total_limit"]:
+            initial_calls = self._opening.calls if self.generation_method else _PRIOR_CALLS
+            if self.calls - self._opening.calls >= 4 or self.calls - initial_calls >= self._scope["total_limit"]:
                 return self.stop("call_limit")
         if self.calls >= self._limit or counts[role] >= limits[role]:
             return self.stop("call_limit")
@@ -743,9 +831,17 @@ class TrialControl:
             if getattr(config, "explicit_generator_model", False) is not True:
                 return self.stop("configuration")
             try:
-                options["structured_output"] = generation_output()
-                estimate = generator_input(request.prompt, options["structured_output"])
-            except (ValueError, OSError) as error:
+                if request.method != self.generation_method:
+                    return self.stop("method_mismatch")
+                if request.method == PROSE_METHOD:
+                    from game.scenario_generation import ScenarioGenerationRequest
+                    from game.scenario_prose import prepare_prose
+                    approved = prepare_prose(ScenarioGenerationRequest(request.request_id, request.case_id, {}))
+                    if request != approved.llm_request():
+                        return self.stop("approval_mismatch")
+                options["structured_output"] = generator_options(request)
+                estimate = generator_input(request.prompt, options["structured_output"], request.method)
+            except (ValueError, OSError, KeyError, TypeError, RecursionError) as error:
                 return self.stop("input_limit" if str(error) == "input_limit" else "invalid_schema")
         else:
             estimate = estimate_input(request.prompt)
@@ -755,8 +851,9 @@ class TrialControl:
         # Reserve all three possible SDK attempts at the cache-write rate.
         reserved = 3 * (estimate * 125 + output * 500)
         if self._continuation is not None:
+            initial_remaining = self._opening.remaining if self.generation_method else _PRIOR_REMAINING
             if (self._opening.remaining - self.remaining + reserved > _ADDITIONAL_LIMIT
-                    or _PRIOR_REMAINING - self.remaining + reserved > self._scope["max_additional_nano_usd"]):
+                    or initial_remaining - self.remaining + reserved > self._scope["max_additional_nano_usd"]):
                 return self.stop("budget_limit")
         if reserved > self.remaining:
             return self.stop("budget_limit")

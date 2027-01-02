@@ -387,9 +387,12 @@ class _Controller:
                 return start.notify(self.events, code, text)
 
             def work():
+                # Only the verified continuation selects the method. IPC payloads cannot enable it.
+                method = self.trial.generation_method if self.trial is not None else None
                 return self.manager.new_generated_game(
                     request_id, payload["conditions"], provider, notify, cancelled=start.cancelled,
                     observe=self.trial.validation if self.trial is not None else None,
+                    method=method, control=self.trial if method is not None else None,
                 )
         else:
             def work():

@@ -240,6 +240,14 @@ truthの各IDはdeduction_vocabularyの同じ項目から選び、actorのID集�
 
 skeleton-prose-v1 の完成候補は検証済み文章を所定欄に対応付けて一度だけ構成する。AI応答と完成候補は別のバイト列で、各SHA-256、方式、骨格版、要求IDとともにメモリ内に保持する。完成候補の同じバイト列を既存の構造・生成固有・到達性検証に渡す。審査・採用時にもこの原文を保持する。現行方式の原文保持契約は維持する。FW送信、正式パイプラインへの接続、隔離診断保存は本節の実装範囲外。
 
+### 7.2 R14の明示選択と隔離診断
+
+既定の一括生成は method=None。skeleton-prose-v1 は明示指定だけで選択する。IPCの要求形式は従来どおりで、P2では検証済みの P2Continuation から方式を取得する。未定義の方式、承認との不一致、未承認のFW送信を拒否する。新方式は1候補のみで再生成・旧方式への切替・固定事件への切替を行わない。
+
+prepare_prose で骨格を事前検証し、scenario_prose_v1 の23欄と strict を含む送信外枠を固定ハッシュで照合する。Generatorの予約、FW公開factory、ask_result は同一の要求を使う。compose_prose が一度だけ構成した候補を既存の構造・生成固有・到達性検証と意味・公平性・漏洩審査に渡す。採用時に3審査の実行数、要求ID、原文、完成候補の同一性とハッシュを確認し、既存の保存・再読込を使う。
+
+隔離診断は既定無効。承認済みP2の private_diagnostics=true の場合だけ、不採用時の試験ID・要求ID・方式・骨格版・段階・固定コード・検証済み指摘と、取得済み原文・完成候補・審査応答を各SHA-256付きで保存する。通常ログは従来の固定診断のみ。保存先は本人が事前に用意したローカルの %LOCALAPPDATA%/VoiceMystery/PrivateDiagnostics 配下の試験ID別ディレクトリ。所有者・ACL・リンクを確認し、排他作成・同期・再読込を行う。失敗時は停止する。期限は作成から7日。担当者が期限までに delete_rejection を実行し、審査完了時は reviewed=True で早期削除できる。診断資料は再投入しない。
+
 ## 8. 再生成・失敗・取消
 
 run_scenario_generation はエラー分類が空の ScenarioGenerationRequest を親要求として受け取る。不正な初回要求は invalid_request として拒否し、生成・再試行・フォールバックを行わない。各試行に親と異なる新しい内部IDを割り当て、事件IDと部分指定条件を維持する。試行要求で generate_scenario を1回呼び、候補を同じ要求で validate_generated_disclosure に1回渡す。VM-6c〜6gはこの経路で一度だけ検証する。

@@ -135,6 +135,12 @@ def generate_scenario(
         build_generation_prompt(request.case_id, request.conditions, request.error_categories),
         case_id=request.case_id,
     )
+    data = generate_bytes(llm_request, open_provider, cancelled)
+    return UnvalidatedScenarioCandidate(request.request_id, request.case_id, data)
+
+
+def generate_bytes(llm_request, open_provider, cancelled):
+    """Use the same correlated response and cancellation checks for both generator contracts."""
     _ensure_active(cancelled)
     result = None
     try:
@@ -145,6 +151,6 @@ def generate_scenario(
         _ensure_active(cancelled)
         raise ScenarioGenerationError("provider_error") from None
     _ensure_active(cancelled)
-    data = _response_bytes(result, request.request_id)
+    data = _response_bytes(result, llm_request.request_id)
     _ensure_active(cancelled)
-    return UnvalidatedScenarioCandidate(request.request_id, request.case_id, data)
+    return data

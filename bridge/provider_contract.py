@@ -5,6 +5,9 @@ from enum import StrEnum
 from typing import Generic, Protocol, TypeVar
 
 
+PROSE_METHOD = "skeleton-prose-v1"
+
+
 class LLMRole(StrEnum):
     INTENT_ANALYZER = "intent_analyzer"
     CHARACTER_RESPONDER = "character_responder"
@@ -26,6 +29,15 @@ class LLMRequest:
     role: LLMRole
     prompt: str = field(repr=False)
     case_id: str | None = field(default=None, repr=False)
+    method: str | None = None
+    prose_envelope: str | None = field(default=None, repr=False)
+
+    def __post_init__(self):
+        if self.method is None and self.prose_envelope is None:
+            return
+        if (self.method != PROSE_METHOD or self.role is not LLMRole.SCENARIO_GENERATOR
+                or type(self.prose_envelope) is not str):
+            raise ValueError("invalid_generation_method")
 
 
 @dataclass(frozen=True, slots=True)

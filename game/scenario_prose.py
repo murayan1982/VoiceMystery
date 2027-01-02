@@ -1,11 +1,11 @@
-"""R13 text-only contract. No provider, pipeline or storage entry point is installed."""
+"""Prepare the approved text-only request and bind its response to one incident."""
 
 from dataclasses import dataclass, field
 from hashlib import sha256
 import json
 import unicodedata
 
-from bridge.provider_contract import LLMRequest, LLMRole
+from bridge.provider_contract import LLMRequest, LLMRole, PROSE_METHOD
 from bridge.trial_control import estimate_input
 from game.generated_scenario_validation import (
     ReachabilityValidatedScenarioCandidate, validate_generated_reachability,
@@ -14,8 +14,9 @@ from game.scenario_generation import (
     MAX_CANDIDATE_BYTES, ScenarioGenerationError, ScenarioGenerationRequest, UnvalidatedScenarioCandidate,
 )
 from game.scenario_skeleton import IncidentSkeleton, build_skeleton, validate_skeleton
+from game.scenario_generation_prompt import generation_format
 
-METHOD = "skeleton-prose-v1"
+METHOD = PROSE_METHOD
 SCHEMA_NAME = "scenario_prose_v1"
 _INPUT_LIMIT = 8000
 
@@ -105,7 +106,8 @@ class ProseRequest:
 
     def llm_request(self) -> LLMRequest:
         request = self.skeleton.request
-        return LLMRequest(request.request_id, LLMRole.SCENARIO_GENERATOR, self.prompt, case_id=request.case_id)
+        return LLMRequest(request.request_id, LLMRole.SCENARIO_GENERATOR, self.prompt, case_id=request.case_id,
+                          method=METHOD, prose_envelope=self.envelope)
 
 
 def prepare_prose(request: ScenarioGenerationRequest) -> ProseRequest:
@@ -117,7 +119,10 @@ def prepare_prose(request: ScenarioGenerationRequest) -> ProseRequest:
     estimate = estimate_input(prompt + envelope)
     if estimate > _INPUT_LIMIT:
         raise ScenarioGenerationError("input_limit")
-    return ProseRequest(skeleton, prompt, envelope, estimate)
+    prepared = ProseRequest(skeleton, prompt, envelope, estimate)
+    if generation_format(prepared.options(), METHOD) != envelope:
+        raise ScenarioGenerationError("prose_contract_mismatch")
+    return prepared
 
 
 def _unique(pairs: list[tuple[str, object]]) -> dict:
@@ -147,7 +152,7 @@ def _parse_prose(raw: bytes, slots: tuple[_Slot, ...]) -> dict:
 
 
 @dataclass(frozen=True, slots=True)
-class ProseResult:
+class ProseComposition:
     method: str
     skeleton_version: str
     request_id: str = field(repr=False)
@@ -155,10 +160,15 @@ class ProseResult:
     response_sha256: str
     candidate: UnvalidatedScenarioCandidate = field(repr=False)
     candidate_sha256: str
+
+
+
+@dataclass(frozen=True, slots=True)
+class ProseResult(ProseComposition):
     validated: ReachabilityValidatedScenarioCandidate = field(repr=False)
 
 
-def complete_prose(prepared: ProseRequest, response_id: str, raw: bytes) -> ProseResult:
+def compose_prose(prepared: ProseRequest, response_id: str, raw: bytes) -> ProseComposition:
     """Bind the original response to one completed candidate without changing its bytes later."""
     request = prepared.skeleton.request
     if response_id != request.request_id:
@@ -180,8 +190,17 @@ def complete_prose(prepared: ProseRequest, response_id: str, raw: bytes) -> Pros
             target[key] = values[slot.name]
     completed = json.dumps(plan, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     candidate = UnvalidatedScenarioCandidate(request.request_id, request.case_id, completed)
-    validated = validate_generated_reachability(request, candidate)
+    return ProseComposition(METHOD, prepared.skeleton.version, request.request_id,
+                            raw, sha256(raw).hexdigest(), candidate, sha256(completed).hexdigest())
+
+
+def complete_prose(prepared: ProseRequest, response_id: str, raw: bytes) -> ProseResult:
+    composition = compose_prose(prepared, response_id, raw)
+    candidate = composition.candidate
+    completed = candidate.raw_json
+    validated = validate_generated_reachability(prepared.skeleton.request, candidate)
     if validated.raw_json is not completed:
         raise ScenarioGenerationError("candidate_identity_mismatch")
-    return ProseResult(METHOD, prepared.skeleton.version, request.request_id,
-                       raw, sha256(raw).hexdigest(), candidate, sha256(completed).hexdigest(), validated)
+    return ProseResult(composition.method, composition.skeleton_version, composition.request_id,
+                       composition.response_bytes, composition.response_sha256, candidate,
+                       composition.candidate_sha256, validated)

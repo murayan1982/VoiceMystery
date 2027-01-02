@@ -371,14 +371,29 @@ P2-R12はCOMPLETED / ACCEPTED / CLOSED。調査・設計結果を正式受入と
 |---|---|---|
 | R12-OBS-01 | RESOLVED / CLOSED | AI応答原文と完成候補の保持・由来・ハッシュ契約 |
 | R12-OBS-02 | RESOLVED / CLOSED | 最小骨格による実装と将来の事件多様性確保 |
-| R12-OBS-03 | OPEN / DEFERRED_TO_R14 | 個人開発で実施可能なReviewer評価方法 |
+| R12-OBS-03 | RESOLVED / CLOSED | 個人開発で実施可能なReviewer評価方法 |
 
 | 後続工程 | 内容 | 状態 |
 |---|---|---|
 | VM-6l-P2-R13 | 骨格構成・文章生成契約の実装 | COMPLETED / ACCEPTED / CLOSED |
-| VM-6l-P2-R14 | パイプライン統合・隔離診断 | READY / NOT_AUTHORIZED |
-| VM-6l-P2-R15 | オフライン検証・通常全回帰 | NOT_AUTHORIZED |
+| VM-6l-P2-R14 | パイプライン統合・隔離診断 | COMPLETED / ACCEPTED / CLOSED |
+| VM-6l-P2-R15 | オフライン検証・通常全回帰 | READY / NOT_AUTHORIZED |
 | VM-6l-P2-R16 | 実モデル試験・品質確認 | NOT_AUTHORIZED |
+
+### VM-6l-P2-R14 パイプライン統合・隔離診断
+
+P2-R14およびP2-R14-R1はCOMPLETED / ACCEPTED / CLOSED。最終独立レビューはR14 10/10 PASS、R14-R1 8/8 PASS。関連オフライン試験250/250 PASS。R14-FINDING-01とR12-OBS-03はRESOLVED / CLOSED。未解決レビュー指摘0件。
+
+既存の一括生成を既定とし、明示指定時のみ skeleton-prose-v1 を使用する。FakeでGenerator 1回、Reviewer 3回による採用・保存・再読込と原文一致を確認した。隔離診断は既定無効。承認時の不採用記録に対し、応答原文とJSON復号後の認証情報検査を実装した。実モデル品質、Reviewer精度、本番診断保存は未検証。
+
+| 申し送り | 状態 | 対応工程 | 確認内容 |
+| --- | --- | --- | --- |
+| R14-OBS-01 | OPEN / DEFERRED | R15 | R11正式証跡を使った `_verify_r11()` の読み取り専用確認 |
+| R14-OBS-02 | OPEN / DEFERRED | R16 | 本番診断保存先のアクセス権・暗号化・非共有設定・7日以内の削除手順 |
+
+両件は後続工程で確認する。P2第1事件はBLOCKED / REVIEW_REQUIRED、第2事件はNOT_AUTHORIZED。通常全回帰はR15に留保する。
+
+最終成果物一覧 `VM-6l-P2-R14-R1-SHA256SUMS.txt` のSHA-256は `beb2171033b3653a48927a5c6fb6dc0c38ac38d92ae573a308f3e0f2b9cef35f`。
 
 ### VM-6l-P2-R13 骨格構成・文章生成契約の実装
 

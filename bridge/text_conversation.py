@@ -12,7 +12,7 @@ from uuid import uuid4
 from bridge.config import Configuration, load_config
 from bridge.framework_runtime import FrameworkRuntime
 from bridge.trial_control import generator_input
-from game.scenario_generation_prompt import generation_output
+from game.scenario_generation_prompt import generator_options
 from bridge.deduction_analysis import DeductionAnalyzer
 from bridge.intent_analysis import IntentAnalyzer, IntentAnalysisError, IntentResult, unique_json_object
 from bridge.provider_contract import LLMProvider, LLMRequest, LLMRole, ProviderResult, ResultStatus
@@ -142,6 +142,8 @@ class FrameworkTextProvider:
 
     def generate(self, request: LLMRequest) -> ProviderResult[str]:
         failure = ProviderResult(request.request_id, ResultStatus.PROVIDER_ERROR)
+        if request.method is not None and (self._trial is None or self._trial.phase != "P2"):
+            return failure
         if (os.environ.get("VOICEMYSTERY_TRIAL_PHASE") == "P2"
                 and (self._trial is None or self._trial.phase != "P2")):
             return failure
@@ -174,8 +176,14 @@ class FrameworkTextProvider:
             if structured_output is None:
                 if self._trial is not None:
                     raise ValueError("missing_reserved_schema")
-                structured_output = generation_output()
-            generator_input(request.prompt, structured_output)
+                structured_output = generator_options(request)
+            if request.method is not None:
+                if self._trial is None or self._trial.generation_method != request.method:
+                    raise ValueError("unapproved_generation_method")
+                if generator_options(request) != structured_output:
+                    raise ValueError("invalid_generation_schema")
+                options["method"] = request.method
+            generator_input(request.prompt, structured_output, request.method)
             options["structured_output"] = structured_output
         elif structured_output is not None:
             raise ValueError("unexpected_schema")
@@ -190,6 +198,13 @@ class FrameworkTextProvider:
                         return None
                     result = session.ask_result(request.prompt)
                     self._runtime.verify_loaded_origins()
+                    if (self._trial is not None and self._trial.generation_method is not None
+                            and result.is_completed and result.finish_reason == "stop"):
+                        from bridge.private_diagnostics import check_response
+                        credential = self._config.get_secret("OPENAI_API_KEY")
+                        if not credential:
+                            raise ValueError("unsafe_response")
+                        check_response(result.text, credential)
                     return result
         finally:
             logging.disable(previous_level)

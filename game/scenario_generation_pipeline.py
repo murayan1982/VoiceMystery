@@ -9,13 +9,14 @@ from threading import Event
 from typing import Literal
 from uuid import uuid4
 
-from bridge.provider_contract import LLMProvider, LLMRequest, LLMRole, ProviderResult
+from bridge.provider_contract import LLMProvider, LLMRequest, LLMRole, ProviderResult, ResultStatus, PROSE_METHOD
 from game.generated_scenario_validation import GeneratedScenarioValidationError, diagnostic_code
 from game.scenario_disclosure_review import DisclosureValidatedScenarioCandidate, validate_generated_disclosure
 from game.scenario_generation import (
     MAX_CANDIDATE_BYTES, ScenarioGenerationError, ScenarioGenerationRequest, ValidationCategory,
-    generate_scenario,
+    generate_scenario, generate_bytes,
 )
+from game.scenario_prose import ProseComposition, compose_prose, prepare_prose
 from game.scenario_reachability import ReachabilityRoute, find_required_clue_route
 from game.scenario_validation import parse_validated_scenario, reference_diagnostic as safe_reference
 
@@ -24,6 +25,11 @@ MAX_REGENERATIONS = MAX_ATTEMPTS - 1
 MAX_PROVIDER_CALLS = 16
 _FIXED_CASE = Path(__file__).resolve().parents[1] / "scenarios" / "fixed" / "case_001.json"
 _GENERATION_ERRORS = {
+    "invalid_prose_bytes": ValidationCategory.STRUCTURE,
+    "invalid_prose_json": ValidationCategory.STRUCTURE,
+    "duplicate_prose_field": ValidationCategory.STRUCTURE,
+    "invalid_prose_fields": ValidationCategory.STRUCTURE,
+    "invalid_prose_text": ValidationCategory.STRUCTURE,
     "invalid_response_type": ValidationCategory.STRUCTURE,
     "response_too_large": ValidationCategory.STRUCTURE,
     "empty_response": ValidationCategory.STRUCTURE,
@@ -52,6 +58,7 @@ class GeneratedOutcome(ScenarioGenerationOutcome):
     kind: Literal["generated"] = field(default="generated", init=False)
     trial_request: ScenarioGenerationRequest = field(repr=False)
     candidate: DisclosureValidatedScenarioCandidate = field(repr=False)
+    prose: ProseComposition | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,6 +94,8 @@ class _Attempt:
     cancelled: Event | None
     number: int
     observe: Callable | None
+    diagnostics: object | None = field(default=None, repr=False)
+    request_id: str = field(default="", repr=False)
     generated: bool = False
     reviews: int = 0
 
@@ -158,6 +167,8 @@ class _Attempt:
             if category is ValidationCategory.REACHABILITY:
                 self.record("structure", "pass")
                 self.record("references_assets_constraints", "pass")
+        if self.diagnostics is not None and code != "cancelled" and category is not None:
+            self.diagnostics.reject(self.request_id, stage, code, category.value if category else None)
         self.record(stage, "cancelled" if code == "cancelled" else "fail",
                     category=category.value if category is not None else None, code=code,
                     reviewer=reviewer, action=action,
@@ -177,7 +188,14 @@ class _Attempt:
                 self.review_started()
                 self.reviews += 1
                 self.calls.reviews += 1
-                return provider.generate(request)
+                result = provider.generate(request)
+                _check_cancelled(self.cancelled)
+                if (self.diagnostics is not None and isinstance(result, ProviderResult)
+                        and result.status is ResultStatus.SUCCESS and result.request_id == request.request_id
+                        and type(result.value) is str):
+                    self.diagnostics.capture(_REVIEW_STAGES[self.reviews - 1], request.request_id,
+                                             result.value.encode("utf8"))
+                return result
         # Stages translate provider exceptions, so latch violations across contexts.
         self.calls.blocked = True
         raise ScenarioGenerationError("generation_unavailable")
@@ -216,16 +234,33 @@ def run_scenario_generation(
     *,
     cancelled: Event | None = None,
     observe: Callable | None = None,
+    method: str | None = None,
+    control=None,
+    store_root=None,
 ) -> ScenarioGenerationOutcome:
-    """Run at most four attempts. The caller owns a fresh event per request."""
+    """The legacy path permits four attempts. Explicit prose runs once and never falls back."""
     _check_cancelled(cancelled)
     if type(request) is not ScenarioGenerationRequest or request.error_categories:
         raise ScenarioGenerationError("invalid_request")
+    if method not in (None, PROSE_METHOD) or (control is not None and control.generation_method != method):
+        if control is not None:
+            control.stop("method_mismatch")
+        raise ScenarioGenerationError("invalid_generation_method")
+    diagnostics = None
+    if method is not None and control is not None:
+        if request.case_id != "CASE-002" or request.conditions:
+            control.stop("invalid_trial_conditions")
+            raise ScenarioGenerationError("invalid_request")
+        observe = control.validation
+        try:
+            diagnostics = control.prose_diagnostics(store_root)
+        except Exception:
+            raise ScenarioGenerationError("diagnostic_unavailable") from None
     calls = _Calls()
     failures: list[ValidationCategory] = []
-    for number in range(1, MAX_ATTEMPTS + 1):
+    for number in range(1, (1 if method else MAX_ATTEMPTS) + 1):
         _check_cancelled(cancelled)
-        attempt = _Attempt(calls, cancelled, number, observe)
+        attempt = _Attempt(calls, cancelled, number, observe, diagnostics)
 
         @contextmanager
         def guarded() -> Iterator[LLMProvider]:
@@ -237,7 +272,19 @@ def run_scenario_generation(
             trial = ScenarioGenerationRequest(
                 f"trial-{uuid4()}", request.case_id, request.conditions, tuple(failures[-1:]),
             )
-            candidate = generate_scenario(trial, guarded, cancelled=cancelled)
+            attempt.request_id = trial.request_id
+            prose = None
+            if method == PROSE_METHOD:
+                prepared = prepare_prose(trial)
+                raw = generate_bytes(prepared.llm_request(), guarded, cancelled)
+                if diagnostics is not None:
+                    diagnostics.capture("generator", trial.request_id, raw)
+                prose = compose_prose(prepared, trial.request_id, raw)
+                candidate = prose.candidate
+                if diagnostics is not None:
+                    diagnostics.capture("candidate", trial.request_id, candidate.raw_json)
+            else:
+                candidate = generate_scenario(trial, guarded, cancelled=cancelled)
             _check_cancelled(cancelled)
             validated = validate_generated_disclosure(trial, candidate, guarded, cancelled=cancelled)
         except ScenarioGenerationError as error:
@@ -251,15 +298,20 @@ def run_scenario_generation(
             category = error.category
         except Exception:
             _check_cancelled(cancelled)
+            if diagnostics is not None and diagnostics.failed:
+                control.stop("diagnostic_unavailable")
+                raise ScenarioGenerationError("diagnostic_unavailable") from None
             attempt.failed(ScenarioGenerationError("generation_unavailable"), None, "stop")
             raise ScenarioGenerationError("generation_unavailable") from None
         else:
             _check_cancelled(cancelled)
-            if calls.blocked or validated.request_id != trial.request_id or validated.case_id != trial.case_id:
+            if (calls.blocked or validated.request_id != trial.request_id or validated.case_id != trial.case_id
+                    or (prose is not None and (validated.raw_json is not candidate.raw_json
+                                               or attempt.reviews != 3 or not attempt.generated))):
                 raise ScenarioGenerationError("generation_unavailable")
             attempt.record("disclosure", "pass", reviewer="accepted", action="validated")
             result = GeneratedOutcome(
-                request.request_id, number, calls.generation, calls.reviews, tuple(failures), trial, validated,
+                request.request_id, number, calls.generation, calls.reviews, tuple(failures), trial, validated, prose,
             )
             _check_cancelled(cancelled)
             return result
@@ -267,6 +319,17 @@ def run_scenario_generation(
         if cancelled is not None and cancelled.is_set():
             attempt.failed(ScenarioGenerationError("cancelled"), None, "stop")
             _check_cancelled(cancelled)
+        if method is not None:
+            if control is not None and (control.stopped or category is None):
+                control.stop("operation_failed")
+                raise ScenarioGenerationError("generation_unavailable")
+            try:
+                attempt.failed(failure, category, "stop")
+            except Exception:
+                if control is not None:
+                    control.stop("diagnostic_unavailable")
+                raise ScenarioGenerationError("diagnostic_unavailable") from None
+            raise ScenarioGenerationError("generation_unavailable")
         if calls.blocked or not isinstance(category, ValidationCategory):
             attempt.failed(failure, category, "stop")
             raise ScenarioGenerationError("generation_unavailable")

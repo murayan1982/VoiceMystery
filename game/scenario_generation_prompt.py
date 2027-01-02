@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import re
 
+from bridge.provider_contract import PROSE_METHOD
 from game import scenario_assets
 
 # The exact approved template is also recorded in section 7 of the contract.
@@ -25,6 +26,7 @@ truthの各IDはdeduction_vocabularyの同じ項目から選び、actorのID集�
 
 _SCHEMA_PATH = Path(__file__).with_name("scenario-generation.schema.json")
 _SCHEMA_SHA256 = "da77d10d4788d9cb268481d790103c49f9b93264e6217f01deefc0246dcb0158"
+PROSE_FORMAT_SHA256 = "667e2b61911fea59f1217ac98f0332b5aa2d5227c045f7238f52e0c8ff47dad8"
 _FORMAT_SHA256 = "b3baf0b33581a4a561b4a30c55915a76a323ee0ce15b7761a60b0ac0e0636b09"
 
 
@@ -38,13 +40,28 @@ def generation_output() -> dict:
     return options
 
 
-def generation_format(options: dict) -> str:
+def generator_options(request) -> dict:
+    if request.method is None:
+        return generation_output()
+    if request.method != PROSE_METHOD:
+        raise ValueError("invalid_generation_method")
+    options = json.loads(request.prose_envelope)["json_schema"]
+    del options["strict"]
+    if generation_format(options, request.method) != request.prose_envelope:
+        raise ValueError("invalid_generation_schema")
+    return options
+
+
+def generation_format(options: dict, method=None) -> str:
     """Check the exact options and serialize the envelope used for input accounting."""
     if type(options) is not dict or tuple(options) != ("name", "schema"):
         raise ValueError("invalid_generation_schema")
     envelope = {"type": "json_schema", "json_schema": {**options, "strict": True}}
     serialized = json.dumps(envelope, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-    if sha256(serialized.encode("utf-8")).hexdigest() != _FORMAT_SHA256:
+    if method not in (None, PROSE_METHOD):
+        raise ValueError("invalid_generation_method")
+    expected = PROSE_FORMAT_SHA256 if method == PROSE_METHOD else _FORMAT_SHA256
+    if sha256(serialized.encode("utf-8")).hexdigest() != expected:
         raise ValueError("invalid_generation_schema")
     return serialized
 

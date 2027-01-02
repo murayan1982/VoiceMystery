@@ -153,6 +153,8 @@ class ScenarioStore:
         *,
         cancelled: Event | None = None,
         observe: Callable | None = None,
+        method: str | None = None,
+        control=None,
     ) -> AdoptedScenario | FallbackOutcome:
         """Reserve an ID, validate the direct outcome and publish its manifest last."""
         _check_cancelled(cancelled)
@@ -170,15 +172,25 @@ class ScenarioStore:
         try:
             parent = ScenarioGenerationRequest(inputs.request_id, directory.name, inputs.conditions)
             _check_cancelled(cancelled)
-            outcome = run_scenario_generation(parent, open_provider, cancelled=cancelled, observe=observe)
+            outcome = run_scenario_generation(parent, open_provider, cancelled=cancelled, observe=observe,
+                                              method=method, control=control, store_root=self._root)
             _check_cancelled(cancelled)
             if type(outcome) is FallbackOutcome:
-                if outcome.parent_request_id != parent.request_id:
+                if method is not None or outcome.parent_request_id != parent.request_id:
                     raise ScenarioGenerationError("scenario_identity_mismatch")
                 return outcome
             if type(outcome) is not GeneratedOutcome:
                 raise ScenarioGenerationError("scenario_identity_mismatch")
+            if (outcome.prose is None) != (method is None):
+                raise ScenarioGenerationError("scenario_identity_mismatch")
             result = _verified(parent, outcome)
+            if outcome.prose is not None:
+                prose = outcome.prose
+                if (prose.method != method or prose.request_id != result.trial_request_id
+                        or prose.candidate.raw_json is not result.raw_json or prose.candidate_sha256 != result.sha256
+                        or sha256(prose.response_bytes).hexdigest() != prose.response_sha256
+                        or outcome.generation_calls != 1 or outcome.reviewer_calls != 3):
+                    raise ScenarioGenerationError("scenario_identity_mismatch")
             _check_cancelled(cancelled)
             self._check_root(create=False)
             _check_path(directory, directory=True)
