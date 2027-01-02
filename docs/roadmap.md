@@ -363,6 +363,23 @@ P2管理枠は追加5回（Generator 3回、Reviewer 2回）、追加概算予�
 
 ### VM-6l-P2-R12 シナリオ生成方式の再設計・比較検討
 
-P2-R12はREADY / NOT_AUTHORIZED。現行のAI一括生成方式の課題と、プログラムによる事件骨格構成・AIによる物語生成の分担を検討する。既存Schema・検証器・Reviewer・採用処理の再利用とReviewerの審査精度の確認方法を検討し、開発工数・生成品質・API消費を比較する。
+P2-R12はCOMPLETED / ACCEPTED / CLOSED。調査・設計結果を正式受入とし、独立レビュー8/8 PASS、受入阻害指摘0件。案Dを採用方針とする。プログラムが真相・時系列・必須証拠・推理規則・取得経路を先に確定し、AIは固定した骨格に沿って物語を生成する。既存の14キーSchema・検証器・Reviewer・採用処理と品質基準を維持する。実モデルでの改善効果は未検証。
+
+調査報告書と再設計書のSHA-256一覧 `VM-6l-P2-R12-SHA256SUMS.txt` のSHA-256は `19cd240e7bece6251b4efa4d119c494889284ad40a0b85938d4c97ba58a41022`。
+
+| 申し送りID | 状態 | 内容 |
+|---|---|---|
+| R12-OBS-01 | OPEN / DEFERRED_TO_R13 | AI応答原文と完成候補の保持・由来・ハッシュ契約 |
+| R12-OBS-02 | OPEN / DEFERRED_TO_R13 | 最小骨格による実装と将来の事件多様性確保 |
+| R12-OBS-03 | OPEN / DEFERRED_TO_R14 | 個人開発で実施可能なReviewer評価方法 |
+
+| 後続工程 | 内容 | 状態 |
+|---|---|---|
+| VM-6l-P2-R13 | 骨格構成・文章生成契約の実装 | READY / NOT_AUTHORIZED |
+| VM-6l-P2-R14 | パイプライン統合・隔離診断 | NOT_AUTHORIZED |
+| VM-6l-P2-R15 | オフライン検証・通常全回帰 | NOT_AUTHORIZED |
+| VM-6l-P2-R16 | 実モデル試験・品質確認 | NOT_AUTHORIZED |
+
+Python通常全回帰531/531 PASSは既存の受入実績。P2管理枠は総予算$0.60、累計16/32回（Generator 12回、Reviewer 4回）、残り16回、累計概算予約額$0.198216750、管理残額$0.401783250、採用済み事件0件を維持する。
 
 P2第1事件はBLOCKED / REVIEW_REQUIRED、第2事件はNOT_AUTHORIZED、P3以降はNOT_STARTED。正式受入62/83件（74.7%）、Phase 6は11/12件（91.7%）、Phase 6-Nは5/5件（100%）、閉鎖済みの状態を維持する。
