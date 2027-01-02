@@ -108,14 +108,44 @@ def _next_scope(test, folder, *, consume=True):
     pins = {key: sha256(data).hexdigest() for key, data in
             dict(log=log, approval=approval, registration=registration, consumed=consumed).items()}
     test.enterContext(patch.object(trial_control, "_R05_SHA256", pins))
-    scope = dict(format="VM-P2-after-r05-v1", trial_id="fake-next", case_id="CASE-002", conditions={},
+    previous = pins["log"]
+    r08 = dict(format="VM-P2-after-r05-v1", trial_id=trial_control._R08_ID, case_id="CASE-002", conditions={},
+               base="a4d3ed7870b0707a7503c7bda8658a7a069cca1c",
+               launcher_sha256="5b558d1d9db33a71192028885dce64b5437305e2d97fbbd886fed5e1af2b2ed8",
+               previous_sha256=previous, schema_sha256=trial_control._SCHEMA_SHA256, generator_limit=1,
+               reviewer_limit=3, total_limit=4, max_additional_nano_usd=33504000, provider="openai", model="gpt-6-luna")
+    approval = trial_control._canonical(r08)
+    pin = sha256(approval).hexdigest()
+    registration = trial_control._canonical(dict(r08, approval_sha256=pin, status="REGISTERED_UNUSED"))
+    consumed = trial_control._canonical(dict(trial_id=r08["trial_id"], status="CONSUMED",
+                                             approval_sha256=pin, previous_sha256=previous,
+                                             registration_sha256=sha256(registration).hexdigest()))
+    start = dict(event="continuation", phase="P2", case=None, model="gpt-6-luna", calls=10,
+                 remaining_nano_usd=472288500, trial_id=r08["trial_id"], case_id="CASE-002",
+                 previous_sha256=previous, approval_sha256=pin, base=r08["base"], prior_generator=8,
+                 prior_reviewer=2, prior_reserved_nano_usd=127711500, adopted=0, generator_limit=1, reviewer_limit=3)
+    stop = dict(event="stop", phase="P2", case=1, model="gpt-6-luna", calls=11,
+                remaining_nano_usd=457398375, reason="diagnostic_rejected")
+    log = b"\n".join(map(trial_control._canonical, (start, stop))) + b"\n"
+    (directory / "VM-6l-P2-after-r05.jsonl").write_bytes(log)
+    (authority / "VM-6l-P2-after-r05.approval.json").write_bytes(approval)
+    (ledger / f"{r08['trial_id']}.registration.json").write_bytes(registration)
+    (ledger / f"{previous}.next.consumed.json").write_bytes(consumed)
+    (authority / "VM-6l-P2-after-r05.consumed").write_bytes(consumed)
+    pins = {key: sha256(data).hexdigest() for key, data in
+            dict(log=log, approval=approval, registration=registration, consumed=consumed).items()}
+    test.enterContext(patch.object(trial_control, "_R08_SHA256", pins))
+    scope = dict(format="VM-P2-batch-v1", trial_ids=["fake-next", "fake-second", "fake-third"],
+                 expires_at="2099-01-01T00:00:00Z", case_id="CASE-002", conditions={},
                  base="a" * 40, launcher_sha256="b" * 64, previous_sha256=pins["log"],
                  schema_sha256=trial_control._SCHEMA_SHA256, generator_limit=1, reviewer_limit=3,
-                 total_limit=4, max_additional_nano_usd=33504000, provider="openai", model="gpt-6-luna")
+                 total_limit=12, max_additional_nano_usd=100512000, per_trial_nano_usd=33504000,
+                 input_limit=8000, generator_output_limit=8192, reviewer_output_limit=2048,
+                 provider="openai", model="gpt-6-luna", assets=trial_control._asset_pins())
     data = trial_control._canonical(scope)
     pin = sha256(data).hexdigest()
-    (authority / "VM-6l-P2-after-r05.approval.json").write_bytes(data)
-    (ledger / "fake-next.registration.json").write_bytes(
+    (authority / "VM-6l-P2-batch.approval.json").write_bytes(data)
+    (ledger / "VM-6l-P2-batch.registration.json").write_bytes(
         trial_control._canonical(dict(scope, approval_sha256=pin, status="REGISTERED_UNUSED")))
     grant = P2Continuation("fake-next", "CASE-002", 1, 3, previous_sha256=pins["log"],
                            approval_sha256=pin, launcher_sha256="b" * 64, base="a" * 40)
@@ -174,13 +204,14 @@ class TrialLimitsTests(unittest.TestCase):
             self.assertFalse(list(Path(folder).iterdir()))
         directory, env, grant = _next_scope(self, Path(self.enterContext(TemporaryDirectory())))
         control = TrialControl.from_environment(env, self.config, continuation=grant)
-        self.assertEqual((control.calls, control.remaining), (10, 472_288_500))
+        self.assertEqual((control.calls, control.remaining), (11, 457_398_375))
         with self.assertRaises(ValueError):
             TrialControl.from_environment(env, self.config, continuation=grant)
         control.close()
         with self.assertRaises(ValueError):
             TrialControl.from_environment(env, self.config, continuation=grant)
-        self.assertEqual({f.name for f in directory.iterdir()}, {"VM-6l-P2.jsonl", "VM-6l-P2-next.jsonl", "VM-6l-P2-after-r05.jsonl"})
+        self.assertEqual({f.name for f in directory.iterdir()}, {"VM-6l-P2.jsonl", "VM-6l-P2-next.jsonl", "VM-6l-P2-after-r05.jsonl",
+                          "VM-6l-P2-batch-1.jsonl"})
 
     def test_p2_continuation_is_bound_to_the_approved_ledger_and_case(self):
         with self.assertRaises(ValueError):
@@ -198,10 +229,10 @@ class TrialLimitsTests(unittest.TestCase):
             for _ in range(3):
                 self.assertIsNotNone(control.call(LLMRequest("review", REVIEW, "fixture", case_id="CASE-002"), self.config, self.ask))
             self.assertIsNone(control.call(request, self.config, self.ask))
-            self.assertEqual((control.calls, self.ask.call_count), (14, 4))
-            rows = [json.loads(line) for line in (directory / "VM-6l-P2-after-r05.jsonl").read_text().splitlines()]
-            self.assertEqual((rows[0]["prior_generator"], rows[0]["prior_reviewer"]), (8, 2))
-            self.assertEqual(rows[0]["prior_reserved_nano_usd"], 127_711_500)
+            self.assertEqual((control.calls, self.ask.call_count), (15, 4))
+            rows = [json.loads(line) for line in (directory / "VM-6l-P2-batch-1.jsonl").read_text().splitlines()]
+            self.assertEqual((rows[0]["prior_generator"], rows[0]["prior_reviewer"]), (9, 2))
+            self.assertEqual(rows[0]["prior_reserved_nano_usd"], 142_601_625)
             self.assertEqual(rows[-1]["reason"], "call_limit")
 
     def test_continuation_rejects_missing_or_wrong_id_at_each_stage(self):
@@ -230,7 +261,7 @@ class TrialLimitsTests(unittest.TestCase):
                         self.assertIsNone(control.call(original, self.config, ask))
                         self.assertEqual((control.calls, control.remaining), before)
                         self.assertEqual(ask.call_count, index)
-                        rows = [json.loads(line) for line in (directory / "VM-6l-P2-after-r05.jsonl").read_text().splitlines()]
+                        rows = [json.loads(line) for line in (directory / "VM-6l-P2-batch-1.jsonl").read_text().splitlines()]
                         self.assertEqual(rows[-1]["reason"], "case_mismatch")
                         self.assertEqual(sum(row["event"] == "reserved" for row in rows), index)
                     finally:
@@ -280,7 +311,7 @@ class TrialLimitsTests(unittest.TestCase):
         control = TrialControl.from_environment(env, self.config, continuation=grant)
         control.close()
         self.assertEqual(prior.read_bytes(), original)
-        self.assertEqual(control.calls, 10)
+        self.assertEqual(control.calls, 11)
         with self.assertRaises(ValueError):
             TrialControl.from_environment(env, self.config, continuation=grant)
 
@@ -321,7 +352,7 @@ class TrialLimitsTests(unittest.TestCase):
                         replace(grant, approval_sha256=trial_control._R05_SHA256["approval"])):
             with self.assertRaises(ValueError):
                 trial_control.consume_p2_approval(changed, operator="offline")
-        approval = authority / "VM-6l-P2-after-r05.approval.json"
+        approval = authority / "VM-6l-P2-batch.approval.json"
         original = approval.read_bytes()
         for change in ({"format": "VM-P2-next-v1"}, {"extra": True}, {"conditions": {"actor": "x"}}):
             data = trial_control._canonical(json.loads(original) | change)
@@ -333,8 +364,141 @@ class TrialLimitsTests(unittest.TestCase):
         (ledger / "other.registration.json").write_bytes(b"{}")
         with self.assertRaises(ValueError):
             trial_control.consume_p2_approval(grant, operator="offline")
-        self.assertFalse((directory / trial_control._NEXT_LOG).exists())
+        self.assertFalse((directory / trial_control._log_name(1)).exists())
         self.assertFalse(grant._consumed)
+
+    def test_batch_scope_and_deadline(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        directory, env, grant = _next_scope(self, folder, consume=False)
+        approval = folder / "trial-authority/VM-6l-P2-batch.approval.json"
+        registration = folder / "external/VM-6l-P2-batch.registration.json"
+        original = json.loads(approval.read_bytes())
+        for change in ({"expires_at": "2000-01-01T00:00:00Z"}, {"expires_at": "2099-01-01"},
+                       {"trial_ids": ["fake-next", "FAKE-NEXT"]}, {"trial_ids": ["fake-next", trial_control._R08_ID]},
+                       {"trial_ids": ["fake-next", "b", "c", "d"]}, {"total_limit": 13},
+                       {"max_additional_nano_usd": 100512001}, {"per_trial_nano_usd": 33504001},
+                       {"model": "other"}, {"provider": "other"}, {"input_limit": 8001},
+                       {"generator_output_limit": 8193}, {"reviewer_output_limit": 2049},
+                       {"assets": {}}, {"previous_sha256": "0" * 64}):
+            with self.subTest(change=change):
+                scope = original | change
+                data = trial_control._canonical(scope)
+                pin = sha256(data).hexdigest()
+                approval.write_bytes(data)
+                registration.write_bytes(trial_control._canonical(
+                    dict(scope, approval_sha256=pin, status="REGISTERED_UNUSED")))
+                with self.assertRaises(ValueError):
+                    trial_control.consume_p2_approval(replace(grant, approval_sha256=pin), operator="offline")
+        self.assertFalse((directory / trial_control._log_name(1)).exists())
+        self.assertFalse(grant._consumed)
+        with self.assertRaises(ValueError):
+            replace(grant, number=4, confirmed_previous=True)
+        with self.assertRaises(ValueError):
+            replace(grant, number=2, trial_id="fake-second")
+
+    def test_batch_r08_evidence_and_asset_changes(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        directory, env, grant = _next_scope(self, folder, consume=False)
+        for path in (directory / "VM-6l-P2-after-r05.jsonl",
+                     folder / "trial-authority/VM-6l-P2-after-r05.approval.json",
+                     folder / "trial-authority/VM-6l-P2-after-r05.consumed",
+                     folder / "external" / f"{trial_control._R08_ID}.registration.json",
+                     folder / "external" / f"{trial_control._R05_SHA256['log']}.next.consumed.json"):
+            original = path.read_bytes()
+            path.write_bytes(original + b" ")
+            with self.assertRaises(ValueError):
+                trial_control.consume_p2_approval(grant, operator="offline")
+            path.write_bytes(original)
+        trial_control.consume_p2_approval(grant, operator="offline")
+        control = TrialControl.from_environment(env, self.config, continuation=grant)
+        self.addCleanup(control.close)
+        control.begin_case(None, Event())
+        with patch.object(trial_control, "_asset_pins", return_value={}):
+            self.assertIsNone(control.call(LLMRequest("g", GEN, "test", case_id="CASE-002"), self.config, self.ask))
+        self.ask.assert_not_called()
+        self.assertTrue(control.stopped)
+
+    def test_batch_stops_before_send_on_changed_receipt_or_expiry(self):
+        for fault in ("receipt", "deadline", "batch_budget", "batch_calls"):
+            with self.subTest(fault=fault):
+                folder = Path(self.enterContext(TemporaryDirectory()))
+                directory, control = _open_next(self, folder)
+                control.begin_case(None, Event())
+                request = LLMRequest("g", GEN, "test", case_id="CASE-002")
+                if fault == "receipt":
+                    (folder / "trial-authority/VM-6l-P2-batch-1.consumed").write_bytes(b"{}")
+                elif fault == "deadline":
+                    with patch.object(trial_control, "_check_deadline", side_effect=ValueError):
+                        self.assertIsNone(control.call(request, self.config, self.ask))
+                    self.assertTrue(control.stopped)
+                elif fault == "batch_budget":
+                    control.remaining = 457398375 - 100512000
+                    control._opening = replace(control._opening, remaining=control.remaining)
+                else:
+                    control.calls = 23
+                    control._opening = replace(control._opening, calls=control.calls)
+                self.assertIsNone(control.call(request, self.config, self.ask))
+                self.ask.assert_not_called()
+                self.assertTrue(control.stopped)
+                self.assertFalse((folder / "external/VM-6l-P2-batch-1.rejected.json").exists())
+
+    def test_batch_rejects_partial_or_modified_previous_result(self):
+        for fault in ("missing", "changed", "receipt", "seal", "cancelled"):
+            with self.subTest(fault=fault):
+                folder = Path(self.enterContext(TemporaryDirectory()))
+                directory, env, grant = _next_scope(self, folder)
+                control = TrialControl.from_environment(env, self.config, continuation=grant)
+                control.begin_case(None, Event())
+                control.call(LLMRequest("g", GEN, "test", case_id="CASE-002"), self.config, self.ask)
+                control.validation(trial=1, stage="generation", result="fail", category=None,
+                                   code="response_too_large", reviewer=None, action="stop")
+                control.close()
+                log = directory / trial_control._log_name(1)
+                if fault == "cancelled":
+                    log.write_bytes(log.read_bytes().replace(b"diagnostic_rejected", b"cancelled"))
+                    with self.assertRaises(ValueError):
+                        trial_control.seal_p2_rejection(grant)
+                elif fault != "missing":
+                    trial_control.seal_p2_rejection(grant)
+                if fault == "changed":
+                    log.write_bytes(log.read_bytes() + b"\n")
+                if fault == "receipt":
+                    (folder / "trial-authority/VM-6l-P2-batch-1.consumed").unlink()
+                if fault == "seal":
+                    (folder / "external/VM-6l-P2-batch-1.rejected.json").write_bytes(b"{}")
+                second = replace(grant, trial_id="fake-second", number=2, confirmed_previous=True,
+                                 previous_sha256=sha256(log.read_bytes()).hexdigest())
+                with self.assertRaises((ValueError, OSError)):
+                    trial_control.consume_p2_approval(second, operator="offline")
+                self.assertFalse((directory / trial_control._log_name(2)).exists())
+
+    def test_batch_maximum_reservations_across_three_trials(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        directory, env, grant = _next_scope(self, folder, consume=False)
+        limit = 2 * (8000 - generator_input("", generation_output()))
+        generator = LLMRequest("g", GEN, "a" * limit, case_id="CASE-002")
+        reviewer = LLMRequest("r", REVIEW, "a" * 13952, case_id="CASE-002")
+        for number in range(1, 4):
+            trial_control.consume_p2_approval(grant, operator="offline")
+            control = TrialControl.from_environment(env, self.config, continuation=grant)
+            control.begin_case(None, Event())
+            for request in (generator, reviewer, reviewer, reviewer):
+                self.assertIsNotNone(control.call(request, self.config, self.ask))
+            for stage in ("generation", "structure", "references_assets_constraints", "reachability",
+                          "semantic", "fairness"):
+                control.validation(trial=1, stage=stage, result="pass", category=None, code=None,
+                                   reviewer="accepted" if stage in ("semantic", "fairness") else None, action=None)
+            control.validation(trial=1, stage="disclosure", result="fail", category="disclosure",
+                               code="scenario_disclosure_violation", reviewer="rejected", action="stop")
+            control.close()
+            previous = trial_control.seal_p2_rejection(grant)
+            if number < 3:
+                grant = replace(grant, number=number + 1, trial_id=("fake-second", "fake-third")[number - 1],
+                                previous_sha256=previous, confirmed_previous=True)
+        self.assertEqual((control.calls, control.remaining, self.ask.call_count), (23, 356886375, 12))
+        start = json.loads((directory / trial_control._log_name(3)).read_bytes().splitlines()[0])
+        self.assertEqual((start["prior_generator"], start["prior_reviewer"], start["prior_reserved_nano_usd"]),
+                         (11, 8, 209609625))
 
     def test_next_approval_write_failures_latch(self):
         for fault in ("write", "sync", "readback"):
@@ -366,7 +530,7 @@ class TrialLimitsTests(unittest.TestCase):
                     trial_control.consume_p2_approval(grant, operator="offline")
                 with self.assertRaises(ValueError):
                     TrialControl.from_environment(env, self.config, continuation=grant)
-                self.assertFalse((directory / trial_control._NEXT_LOG).exists())
+                self.assertFalse((directory / trial_control._log_name(1)).exists())
 
     def test_next_concurrent_processes(self):
         folder = Path(self.enterContext(TemporaryDirectory()))
@@ -381,7 +545,7 @@ from types import SimpleNamespace
 folder = Path(sys.argv[1])
 tc._p2_directory = lambda: folder / "trial-control"
 tc._ledger_directory = lambda: folder / "external"
-tc._R02_SHA256, tc._R05_SHA256 = json.loads(sys.argv[2])
+tc._R02_SHA256, tc._R05_SHA256, tc._R08_SHA256 = json.loads(sys.argv[2])
 grant = tc.P2Continuation(**json.loads(sys.argv[3]))
 try:
     tc.consume_p2_approval(grant, operator="offline")
@@ -394,14 +558,14 @@ except (FileExistsError, ValueError):
         params = {f.name: getattr(grant, f.name) for f in fields(grant) if f.init}
         isolated = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR") if key in os.environ}
         command = [sys.executable, "-I", "-B", "-c", child, str(folder),
-                   json.dumps([trial_control._R02_SHA256, trial_control._R05_SHA256]), json.dumps(params)]
+                   json.dumps([trial_control._R02_SHA256, trial_control._R05_SHA256, trial_control._R08_SHA256]), json.dumps(params)]
         workers = [subprocess.Popen(command, env=isolated | env, stdout=subprocess.DEVNULL,
                                     stderr=subprocess.PIPE) for _ in range(2)]
         for worker in workers:
             worker.communicate(timeout=15)
         self.assertEqual(sorted(worker.returncode for worker in workers), [0, 3])
-        self.assertTrue((directory / trial_control._NEXT_LOG).exists())
-        self.assertTrue((folder / "trial-authority" / "VM-6l-P2-after-r05.consumed").exists())
+        self.assertTrue((directory / trial_control._log_name(1)).exists())
+        self.assertTrue((folder / "trial-authority" / "VM-6l-P2-batch-1.consumed").exists())
 
     def test_next_maximum_reservation_and_last_response(self):
         directory, control = _open_next(self, Path(self.enterContext(TemporaryDirectory())))
@@ -411,7 +575,7 @@ except (FileExistsError, ValueError):
         reviewer = LLMRequest("r", REVIEW, "a" * 13952, case_id="CASE-002")
         for request in (generator, reviewer, reviewer, reviewer):
             self.assertIsNotNone(control.call(request, self.config, self.ask))
-        self.assertEqual((control.calls, control.remaining), (14, 438_784_500))
+        self.assertEqual((control.calls, control.remaining), (15, 423_894_375))
         self.assertFalse(control.stopped)
         self.assertIsNone(control.call(reviewer, self.config, self.ask))
         self.assertEqual(self.ask.call_count, 4)
@@ -431,7 +595,7 @@ except (FileExistsError, ValueError):
                     continue
                 self.assertIsNotNone(control.call(generator, self.config, ask))
                 if boundary == "budget":
-                    control.remaining = 472288500 - 33504000 + 6072000 - 1
+                    control.remaining = 457398375 - 33504000 + 6072000 - 1
                 elif boundary == "reviewer":
                     for _ in range(3):
                         self.assertIsNotNone(control.call(reviewer, self.config, ask))
@@ -708,9 +872,9 @@ class TrialIPCIntegrationTests(unittest.TestCase):
         self.assertIsNone(self.send("new_generated_game", {"conditions": {}}))
         self.assertEqual(self.terminal()["payload"]["code"], "cancelled")
         self.assertTrue(control.stopped)
-        self.assertEqual((fake.call_count, control.calls), (1, 11))
+        self.assertEqual((fake.call_count, control.calls), (1, 12))
         self.assertFalse(list(self.store._root.rglob("*.json")))
-        rows = [json.loads(line) for line in (directory / "VM-6l-P2-after-r05.jsonl").read_text().splitlines()]
+        rows = [json.loads(line) for line in (directory / "VM-6l-P2-batch-1.jsonl").read_text().splitlines()]
         self.assertEqual(rows[-1]["reason"], "diagnostic_rejected")
         self.assertEqual(rows[-2]["action"], "stop")
         self.assertEqual(self.send("new_generated_game", {"conditions": {}}, "next")["payload"]["code"], "cancelled")
@@ -738,9 +902,9 @@ class TrialIPCIntegrationTests(unittest.TestCase):
                 self.assertIsNone(self.send("new_generated_game", {"conditions": {}}))
                 self.assertEqual(self.terminal()["payload"]["code"], "cancelled")
                 self.assertTrue(control.stopped)
-                self.assertEqual((fake.call_count, control.calls), (1, 11))
+                self.assertEqual((fake.call_count, control.calls), (1, 12))
                 self.assertFalse(list(self.store._root.rglob("*.json")))
-                rows = [json.loads(line) for line in (directory / trial_control._NEXT_LOG).read_text().splitlines()]
+                rows = [json.loads(line) for line in (directory / trial_control._log_name(1)).read_text().splitlines()]
                 self.assertNotIn("FT-999", str(rows))
                 if not fail_sync:
                     self.assertEqual(rows[-1]["reason"], "diagnostic_rejected")
@@ -766,8 +930,8 @@ class TrialIPCIntegrationTests(unittest.TestCase):
                 terminal = self.terminal()
                 self.assertTrue(control.stopped)
                 self.assertEqual(fake.call_count, 4 if accepted else 2)
-                self.assertEqual(control.calls, 14 if accepted else 12)
-                rows = [json.loads(line) for line in (directory / trial_control._NEXT_LOG).read_text().splitlines()]
+                self.assertEqual(control.calls, 15 if accepted else 13)
+                rows = [json.loads(line) for line in (directory / trial_control._log_name(1)).read_text().splitlines()]
                 if accepted:
                     self.assertEqual(terminal["status"], "ok")
                     self.assertEqual(self.store.load_adopted("CASE-002").raw_json, _fixture())
@@ -784,6 +948,61 @@ class TrialIPCIntegrationTests(unittest.TestCase):
                 self.assertEqual(self.send("new_generated_game", {"conditions": {}}, "next")["payload"]["code"],
                                  "cancelled")
 
+    def test_batch_stops_on_adoption_or_after_three_trials(self):
+        from tests.unit.test_scenario_generation_pipeline import _fixture, _reviews, _leak, _response as verdict
+
+        for adopt_at in (1, 2, None):
+            with self.subTest(adopt_at=adopt_at):
+                folder = Path(self.enterContext(TemporaryDirectory()))
+                directory, env, grant = _next_scope(self, folder, consume=False)
+                approval = folder / "trial-authority/VM-6l-P2-batch.approval.json"
+                original = approval.read_bytes()
+                for number in range(1, 4):
+                    trial_control.consume_p2_approval(grant, operator="offline")
+                    control = TrialControl.from_environment(env, _config(), continuation=grant)
+                    self.store = ScenarioStore(folder / f"store-{number}")
+                    reviews = _reviews()
+                    if number != adopt_at:
+                        reviews[-1] = verdict(_leak("initial"))
+                    fake = FakeLLM({GEN: [_success(_fixture().decode())], REVIEW: reviews})
+                    self.setup_controller(fake, trial=control)
+                    self.assertIsNone(self.send("new_generated_game", {"conditions": {}}))
+                    terminal = self.terminal()
+                    self.assertTrue(control.stopped)
+                    self.assertEqual(fake.call_count, 4)
+                    self.assertEqual(control.calls, 11 + number * 4)
+                    self.assertEqual(approval.read_bytes(), original)
+                    control.close()
+                    with self.assertRaises(ValueError):
+                        trial_control.consume_p2_approval(grant, operator="offline")
+                    if number == adopt_at:
+                        self.assertEqual(terminal["status"], "ok")
+                        self.assertEqual(self.store.load_adopted("CASE-002").raw_json, _fixture())
+                        with self.assertRaises(ValueError):
+                            trial_control.seal_p2_rejection(grant)
+                        self.assertFalse((folder / "external" / f"VM-6l-P2-batch-{number}.rejected.json").exists())
+                        next_trial = replace(grant, number=number + 1, trial_id=("fake-second", "fake-third")[number - 1],
+                                             previous_sha256=sha256((directory / trial_control._log_name(number))
+                                                                    .read_bytes()).hexdigest(),
+                                             confirmed_previous=True)
+                        with self.assertRaises(ValueError):
+                            trial_control.consume_p2_approval(next_trial, operator="offline")
+                        break
+                    self.assertEqual(terminal["payload"]["code"], "cancelled")
+                    self.assertFalse(list(self.store._root.rglob("*.json")))
+                    previous = trial_control.seal_p2_rejection(grant)
+                    if number < 3:
+                        grant = replace(grant, number=number + 1, trial_id=("fake-second", "fake-third")[number - 1],
+                                        previous_sha256=previous, confirmed_previous=True)
+                        with self.assertRaises(ValueError):
+                            trial_control.consume_p2_approval(replace(grant, previous_sha256="0" * 64),
+                                                              operator="offline")
+                if adopt_at is None:
+                    self.assertEqual(control.calls, 23)
+                    self.assertGreaterEqual(control.remaining, 356886375)
+                    with self.assertRaises(ValueError):
+                        replace(grant, number=4, trial_id="fake-fourth")
+
     def test_next_rejects_conditions_before_reservation(self):
         directory, control = _open_next(self, Path(self.enterContext(TemporaryDirectory())))
         fake = FakeLLM({})
@@ -791,7 +1010,7 @@ class TrialIPCIntegrationTests(unittest.TestCase):
         self.assertEqual(self.send("new_generated_game", {"conditions": {"actor": "fixture"}})["payload"]["code"],
                          "cancelled")
         self.assertTrue(control.stopped)
-        self.assertEqual((fake.call_count, control.calls), (0, 10))
+        self.assertEqual((fake.call_count, control.calls), (0, 11))
 
     def test_next_diagnostic_failure_blocks_retry_and_adoption(self):
         from tests.unit.test_scenario_generation_pipeline import _fixture, _response as verdict

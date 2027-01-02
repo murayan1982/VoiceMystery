@@ -49,7 +49,7 @@ def generator_input(prompt: str, options: dict) -> int:
 
 @dataclass(frozen=True, slots=True)
 class P2Continuation:
-    """A trusted launcher must supply a separately approved, single-use scope."""
+    """One explicitly selected trial within a trusted, independently approved batch."""
 
     trial_id: str
     case_id: str
@@ -59,10 +59,14 @@ class P2Continuation:
     approval_sha256: str | None = None
     launcher_sha256: str | None = None
     base: str | None = None
+    number: int = 1
+    confirmed_previous: bool = False
     _consumed: bool = field(default=False, init=False, repr=False, compare=False)
 
     def __post_init__(self):
         if (type(self.trial_id) is not str or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", self.trial_id)
+                or type(self.number) is not int or not 1 <= self.number <= 3
+                or type(self.confirmed_previous) is not bool or self.confirmed_previous != (self.number > 1)
                 or self.case_id != "CASE-002"
                 or type(self.generator_limit) is not int or self.generator_limit != 1
                 or type(self.reviewer_limit) is not int or not 0 <= self.reviewer_limit <= 3):
@@ -74,7 +78,7 @@ def _p2_directory() -> Path:
     return Path.home() / ".voicemystery" / "trial-control"
 
 
-# Both formally accepted records are required. Only R05 can be continued.
+# All three historical trials are immutable. Only the R08 terminal can start a batch.
 _R02_ID = "VM-6l-P2-R02-20270101-01"
 _R02_SHA256 = {
     "log": "6d2765ef1ba1cbbd233bdf80703b3e8901b4691c9f19ab1ff2b298e462db7610",
@@ -90,9 +94,28 @@ _R05_SHA256 = {
     "approval": "536629b364e2ad93b0f78aa6e29e2e17636a59b0bb91b3f6c7ce0765c9291e62",
     "registration": "15efd8270b66096bb078588fee1b483407e8bb5d7a67081b04b69efc7edb60f0",
 }
-_NEXT_LOG = "VM-6l-P2-after-r05.jsonl"
-_PRIOR_CALLS = 10
-_PRIOR_REMAINING = 472_288_500
+_R08_ID = "VM-6l-P2-R08-20270102-01"
+_R08_SHA256 = {
+    "log": "e21141b0c7756da3d7532df5b002b799e4a618d4c5fe8c948bc9e8007834a420",
+    "consumed": "9c8ee1bbfb24e7612f9d8608738c68d1251811edff175df3e957f873e9eeab00",
+    "approval": "3073450154e2f49fcefb5deeb56e74ea2902687ed7da78f930454d237c331dcc",
+    "registration": "6d68c889e8e9dab8f85f91e0906e03fd796ce67b9a0f0944f9f5617014b27fca",
+}
+_PRIOR_CALLS = 11
+_PRIOR_REMAINING = 457_398_375
+_BATCH_CALLS = 12
+_BATCH_RESERVE = 100_512_000
+_BATCH_NAME = "VM-6l-P2-batch"
+_ASSETS = (
+    "bridge/trial_control.py", "bridge/session_ipc.py", "bridge/framework_runtime.py",
+    "bridge/config.py", "bridge/provider_contract.py", "bridge/text_conversation.py",
+    "game/scenario_generation.py", "game/scenario_generation_prompt.py",
+    "game/scenario-generation.schema.json", "game/scenario_schema.py", "game/scenario_validation.py",
+    "game/generated_scenario_validation.py", "game/scenario_generation_pipeline.py",
+    "game/scenario_semantic_review.py", "game/scenario_fairness_review.py",
+    "game/scenario_disclosure_review.py", "game/scenario_reachability.py",
+    "game/scenario_store.py", "game/disclosure_rules.py", "game/scenario_assets.py",
+)
 _ADDITIONAL_LIMIT = 33_504_000
 
 
@@ -192,8 +215,8 @@ def _verify_r05(directory, authority, ledger):
                           previous_sha256=previous, approval_sha256=approval, base=scope["base"],
                           prior_generator=7, prior_reviewer=2, prior_reserved_nano_usd=112_903_500,
                           adopted=0, generator_limit=1, reviewer_limit=3)
-    expected_terminal = dict(event="stop", phase="P2", case=1, model=MODEL, calls=_PRIOR_CALLS,
-                             remaining_nano_usd=_PRIOR_REMAINING, reason="diagnostic_rejected")
+    expected_terminal = dict(event="stop", phase="P2", case=1, model=MODEL, calls=10,
+                             remaining_nano_usd=472_288_500, reason="diagnostic_rejected")
     if (_canonical(start) != _canonical(expected_start) or _canonical(terminal) != _canonical(expected_terminal)
             or any(row.get("event") in ("started", "stop", "continuation") for row in rows[1:-1])
             or original != _canonical(scope)
@@ -204,61 +227,244 @@ def _verify_r05(directory, authority, ledger):
         raise ValueError("P2 R05 predecessor mismatch")
 
 
-def _verify_scope(grant: P2Continuation, *, consumed: bool, starting: bool = False):
-    if (type(grant) is not P2Continuation or grant.trial_id.casefold() in {_R02_ID.casefold(), _R05_ID.casefold()}
-            or grant.previous_sha256 != _R05_SHA256["log"]
+def _verify_r08(directory, authority, ledger):
+    previous = _R05_SHA256["log"]
+    pins = _R08_SHA256
+    log = _read(directory / "VM-6l-P2-after-r05.jsonl", pins["log"])
+    rows = [json.loads(line) for line in log.splitlines()]
+    scope = dict(format="VM-P2-after-r05-v1", trial_id=_R08_ID,
+                 base="a4d3ed7870b0707a7503c7bda8658a7a069cca1c",
+                 case_id="CASE-002", conditions={}, provider="openai", model=MODEL,
+                 generator_limit=1, reviewer_limit=3, total_limit=4,
+                 max_additional_nano_usd=_ADDITIONAL_LIMIT, previous_sha256=previous,
+                 launcher_sha256="5b558d1d9db33a71192028885dce64b5437305e2d97fbbd886fed5e1af2b2ed8",
+                 schema_sha256=_SCHEMA_SHA256)
+    original = _read(authority / "VM-6l-P2-after-r05.approval.json", pins["approval"])
+    registered = _read(ledger / f"{_R08_ID}.registration.json", pins["registration"])
+    external = _read(ledger / f"{previous}.next.consumed.json", pins["consumed"])
+    local = _read(authority / "VM-6l-P2-after-r05.consumed", pins["consumed"])
+    consumed = json.loads(external)
+    start = dict(event="continuation", phase="P2", case=None, model=MODEL, calls=10,
+                 remaining_nano_usd=472_288_500, trial_id=_R08_ID, case_id="CASE-002",
+                 previous_sha256=previous, approval_sha256=pins["approval"], base=scope["base"],
+                 prior_generator=8, prior_reviewer=2, prior_reserved_nano_usd=127_711_500,
+                 adopted=0, generator_limit=1, reviewer_limit=3)
+    stop = dict(event="stop", phase="P2", case=1, model=MODEL, calls=_PRIOR_CALLS,
+                remaining_nano_usd=_PRIOR_REMAINING, reason="diagnostic_rejected")
+    if (_canonical(rows[0]) != _canonical(start) or _canonical(rows[-1]) != _canonical(stop)
+            or any(row.get("event") in ("started", "stop", "continuation") for row in rows[1:-1])
+            or original != _canonical(scope)
+            or registered != _canonical(dict(scope, approval_sha256=pins["approval"], status="REGISTERED_UNUSED"))
+            or external != local or consumed.get("status") != "CONSUMED"
+            or consumed.get("trial_id") != _R08_ID or consumed.get("previous_sha256") != previous
+            or consumed.get("registration_sha256") != pins["registration"]
+            or consumed.get("approval_sha256") != pins["approval"]):
+        raise ValueError("P2 R08 predecessor mismatch")
+
+
+def _log_name(number):
+    return f"{_BATCH_NAME}-{number}.jsonl"
+
+
+def _asset_pins():
+    root = Path(__file__).resolve().parents[1]
+    return {name: sha256((root / name).read_bytes()).hexdigest() for name in _ASSETS}
+
+
+def _check_deadline(expires):
+    if type(expires) is not str or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", expires):
+        raise ValueError("invalid P2 expiry")
+    if datetime.now(timezone.utc) >= datetime.fromisoformat(expires):
+        raise ValueError("P2 approval expired")
+
+
+def _batch(grant, authority, ledger):
+    if (type(grant) is not P2Continuation or grant.reviewer_limit != 3
             or not all(type(value) is str and re.fullmatch(r"[0-9a-f]{64}", value)
-                       for value in (grant.approval_sha256, grant.launcher_sha256))
+                       for value in (grant.approval_sha256, grant.launcher_sha256, grant.previous_sha256))
             or type(grant.base) is not str or not re.fullmatch(r"[0-9a-f]{40}", grant.base)):
         raise ValueError("new P2 approval required")
+    approval = authority / f"{_BATCH_NAME}.approval.json"
+    registration = ledger / f"{_BATCH_NAME}.registration.json"
+    raw = _read(approval, grant.approval_sha256)
+    scope = json.loads(raw)
+    ids = scope.get("trial_ids")
+    if (type(ids) is not list or not grant.number <= len(ids) <= 3
+            or any(type(i) is not str or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", i) for i in ids)
+            or len({i.casefold() for i in [*ids, _R02_ID, _R05_ID, _R08_ID]}) != len(ids) + 3
+            or ids[grant.number - 1] != grant.trial_id):
+        raise ValueError("invalid P2 trial sequence")
+    _check_deadline(scope.get("expires_at"))
+    expected = dict(format="VM-P2-batch-v1", trial_ids=ids, expires_at=scope["expires_at"],
+                    base=grant.base, case_id="CASE-002", conditions={}, provider="openai", model=MODEL,
+                    generator_limit=1, reviewer_limit=3, total_limit=4 * len(ids),
+                    max_additional_nano_usd=_ADDITIONAL_LIMIT * len(ids),
+                    per_trial_nano_usd=_ADDITIONAL_LIMIT, input_limit=8000, generator_output_limit=8192,
+                    reviewer_output_limit=2048, previous_sha256=_R08_SHA256["log"],
+                    launcher_sha256=grant.launcher_sha256, schema_sha256=_SCHEMA_SHA256, assets=_asset_pins())
+    if raw != _canonical(expected):
+        raise ValueError("P2 approval scope mismatch")
+    _regular(registration)
+    registered = registration.read_bytes()
+    if registered != _canonical(dict(expected, approval_sha256=grant.approval_sha256, status="REGISTERED_UNUSED")):
+        raise ValueError("P2 registration mismatch")
+    return scope, sha256(registered).hexdigest()
+
+
+def _receipt(grant, registration, number, trial_id, previous):
+    return dict(status="CONSUMED", number=number, trial_id=trial_id, approval_sha256=grant.approval_sha256,
+                previous_sha256=previous, registration_sha256=registration)
+
+
+def _read_receipt(path, expected):
+    _regular(path)
+    data = path.read_bytes()
+    actual = json.loads(data)
+    operator, timestamp = actual.pop("operator", None), actual.pop("consumed_at", None)
+    if (not _valid_operator(operator) or type(timestamp) is not str
+            or datetime.fromisoformat(timestamp).tzinfo is None
+            or data != _canonical(dict(expected, operator=operator, consumed_at=timestamp))):
+        raise ValueError("P2 consumption mismatch")
+    return data
+
+
+@dataclass(frozen=True)
+class _Balance:
+    calls: int = _PRIOR_CALLS
+    remaining: int = _PRIOR_REMAINING
+    generator: int = 9
+    reviewer: int = 2
+    reserved: int = 142_601_625
+
+
+def _start_fields(grant, number, trial_id, previous, balance):
+    return dict(number=number, trial_id=trial_id, case_id=grant.case_id, previous_sha256=previous,
+                approval_sha256=grant.approval_sha256, base=grant.base, prior_generator=balance.generator,
+                prior_reviewer=balance.reviewer, prior_reserved_nano_usd=balance.reserved,
+                adopted=0, generator_limit=1, reviewer_limit=3)
+
+
+def _rejected_log(data, grant, number, trial_id, previous, balance):
+    """Only fully accounted, normally rejected attempts can be followed by another trial."""
+    rows = [json.loads(line) for line in data.splitlines()]
+    start = dict(event="continuation", phase="P2", case=None, model=MODEL, calls=balance.calls,
+                 remaining_nano_usd=balance.remaining, **_start_fields(grant, number, trial_id, previous, balance))
+    if (len(rows) < 6 or _canonical(rows[0]) != _canonical(start)
+            or rows[1]["event"] != "case" or rows[-1]["event"] != "stop"
+            or rows[-1]["reason"] != "diagnostic_rejected" or rows[-2]["event"] != "validation"
+            or rows[-2]["result"] != "fail" or rows[-2]["action"] != "stop"):
+        raise ValueError("P2 terminal is not continuable")
+    calls, remaining, pending = balance.calls, balance.remaining, None
+    validations = [row for row in rows if row["event"] == "validation"]
+    stages = [row["stage"] for row in validations]
+    order = ["generation", "structure", "references_assets_constraints", "reachability",
+             "semantic", "fairness", "disclosure"]
+    if stages != order[:len(stages)] and stages != ["generation", "references_assets_constraints"]:
+        raise ValueError("invalid P2 validation order")
+    for row in rows[1:]:
+        event = row["event"]
+        if event == "reserved":
+            index = calls - balance.calls
+            role = LLMRole.SCENARIO_GENERATOR if index == 0 else LLMRole.SCENARIO_REVIEWER
+            estimate = row["input_estimate"]
+            output = OUTPUT_LIMITS[role]
+            if (pending is not None or index >= 4 or row["role"] != role.value or row["trial"] != 1
+                    or type(estimate) is not int or not 0 <= estimate <= _INPUT_LIMIT
+                    or row["output_limit"] != output or row["reserved_nano_usd"] != 3 * (estimate * 125 + output * 500)):
+                raise ValueError("invalid P2 reservation")
+            calls += 1
+            remaining -= row["reserved_nano_usd"]
+            pending = row
+        elif event == "finished":
+            if (pending is None or row["reason"] != "stop" or any(row[k] != pending[k] for k in
+                    ("role", "trial", "output_limit", "input_estimate", "reserved_nano_usd"))):
+                raise ValueError("invalid P2 response")
+            pending = None
+        elif (event == "validation" and row is not rows[-2] and row["result"] == "pass"):
+            pass
+        elif row is not rows[1] and row is not rows[-2] and row is not rows[-1]:
+            raise ValueError("unexpected P2 event")
+        if (row["calls"] != calls or row["remaining_nano_usd"] != remaining or row["phase"] != "P2"
+                or row["case"] != 1 or row["model"] != MODEL):
+            raise ValueError("P2 balance mismatch")
+    count = calls - balance.calls
+    spent = balance.remaining - remaining
+    expected_calls = 1 + max(0, order.index(stages[-1]) - 3)
+    if (pending is not None or count != expected_calls or spent > _ADDITIONAL_LIMIT
+            or calls - _PRIOR_CALLS > _BATCH_CALLS or _PRIOR_REMAINING - remaining > _BATCH_RESERVE):
+        raise ValueError("P2 batch limit")
+    return _Balance(calls, remaining, balance.generator + 1, balance.reviewer + count - 1, balance.reserved + spent)
+
+
+def _verify_scope(grant: P2Continuation, *, consumed: bool, starting: bool = False, finishing: bool = False):
     _verify_previous()
     directory = _p2_directory()
     authority = directory.parent / "trial-authority"
     ledger = _ledger_directory()
     _verify_r05(directory, authority, ledger)
-    approval = authority / "VM-6l-P2-after-r05.approval.json"
-    registration = ledger / f"{grant.trial_id}.registration.json"
-    branch = ledger / f"{grant.previous_sha256}.next.consumed.json"
-    expected = dict(format="VM-P2-after-r05-v1", trial_id=grant.trial_id, base=grant.base,
-                    case_id=grant.case_id, conditions={}, provider="openai", model=MODEL,
-                    generator_limit=grant.generator_limit, reviewer_limit=grant.reviewer_limit,
-                    total_limit=4, max_additional_nano_usd=_ADDITIONAL_LIMIT,
-                    previous_sha256=grant.previous_sha256, launcher_sha256=grant.launcher_sha256,
-                    schema_sha256=_SCHEMA_SHA256)
-    if _read(approval, grant.approval_sha256) != _canonical(expected):
-        raise ValueError("P2 approval scope mismatch")
-    _regular(registration)
-    registered = registration.read_bytes()
-    if registered != _canonical(dict(expected, approval_sha256=grant.approval_sha256,
-                                     status="REGISTERED_UNUSED")):
-        raise ValueError("P2 registration mismatch")
-    allowed = {f"{_R02_ID}.registration.json", f"{_R02_ID}.consumed.json",
-               f"{_R05_ID}.registration.json", f'{_R02_SHA256["log"]}.next.consumed.json', registration.name}
+    _verify_r08(directory, authority, ledger)
+    scope, registration = _batch(grant, authority, ledger)
+    logs = {"VM-6l-P2.jsonl", "VM-6l-P2-next.jsonl", "VM-6l-P2-after-r05.jsonl"}
+    local = {f"{name}.{suffix}" for name in ("VM-6l-P2-R02", "VM-6l-P2-next", "VM-6l-P2-after-r05")
+             for suffix in ("approval.json", "consumed")}
+    local.add(f"{_BATCH_NAME}.approval.json")
+    allowed = {f"{_R02_ID}.registration.json", f"{_R02_ID}.consumed.json", f"{_R05_ID}.registration.json",
+               f"{_R08_ID}.registration.json", f"{_BATCH_NAME}.registration.json",
+               _R02_SHA256["log"] + ".next.consumed.json", _R05_SHA256["log"] + ".next.consumed.json"}
+    previous, balance = _R08_SHA256["log"], _Balance()
+    for number, trial_id in enumerate(scope["trial_ids"][:grant.number - 1], 1):
+        branch = ledger / f"{previous}.next.consumed.json"
+        receipt = _read_receipt(branch, _receipt(grant, registration, number, trial_id, previous))
+        copy = authority / f"{_BATCH_NAME}-{number}.consumed"
+        _regular(copy)
+        if copy.read_bytes() != receipt:
+            raise ValueError("P2 local receipt mismatch")
+        log = directory / _log_name(number)
+        _regular(log)
+        data = log.read_bytes()
+        balance = _rejected_log(data, grant, number, trial_id, previous, balance)
+        previous = sha256(data).hexdigest()
+        seal = ledger / f"{_BATCH_NAME}-{number}.rejected.json"
+        _regular(seal)
+        if seal.read_bytes() != _canonical(dict(log_sha256=previous, receipt_sha256=sha256(receipt).hexdigest())):
+            raise ValueError("P2 result mismatch")
+        logs.add(log.name)
+        local.add(copy.name)
+        allowed.update((branch.name, seal.name))
+    if previous != grant.previous_sha256:
+        raise ValueError("P2 previous result not confirmed")
+    branch = ledger / f"{previous}.next.consumed.json"
+    record = _receipt(grant, registration, grant.number, grant.trial_id, previous)
     if consumed:
         allowed.add(branch.name)
-    logs = {"VM-6l-P2.jsonl", "VM-6l-P2-next.jsonl"}
-    if starting:
-        logs.add(_NEXT_LOG)
-    if ({p.name for p in ledger.iterdir()} != allowed
-            or {p.name for p in directory.iterdir()} != logs
-            or {p.name for p in authority.iterdir()} != {"VM-6l-P2-R02.approval.json",
-                                                         "VM-6l-P2-R02.consumed", approval.name,
-                                                         "VM-6l-P2-next.approval.json", "VM-6l-P2-next.consumed"}):
+        record = _read_receipt(branch, record)
+    if starting or finishing:
+        logs.add(_log_name(grant.number))
+    if finishing:
+        local.add(f"{_BATCH_NAME}-{grant.number}.consumed")
+    if finishing:
+        copy = authority / f"{_BATCH_NAME}-{grant.number}.consumed"
+        _regular(copy)
+        if copy.read_bytes() != record:
+            raise ValueError("P2 local receipt mismatch")
+    if ({p.name for p in ledger.iterdir()} != allowed or {p.name for p in directory.iterdir()} != logs
+            or {p.name for p in authority.iterdir()} != local):
         raise ValueError("unexpected P2 record")
-    expected_record = dict(status="CONSUMED", trial_id=grant.trial_id,
-                           approval_sha256=grant.approval_sha256, previous_sha256=grant.previous_sha256,
-                           registration_sha256=sha256(registered).hexdigest())
-    if consumed:
-        _regular(branch)
-        record = branch.read_bytes()
-        actual = json.loads(record)
-        operator, timestamp = actual.pop("operator", None), actual.pop("consumed_at", None)
-        if (actual != expected_record or not _valid_operator(operator)
-                or type(timestamp) is not str or datetime.fromisoformat(timestamp).tzinfo is None
-                or record != _canonical(dict(expected_record, operator=operator, consumed_at=timestamp))):
-            raise ValueError("P2 consumption mismatch")
-        return branch, record
-    return branch, expected_record
+    return branch, record, balance, scope
+
+
+def seal_p2_rejection(grant):
+    """Called by the trusted launcher only after clean IPC shutdown and verified non-adoption."""
+    _, record, balance, _ = _verify_scope(grant, consumed=True, finishing=True)
+    directory, ledger = _p2_directory(), _ledger_directory()
+    log = directory / _log_name(grant.number)
+    _regular(log)
+    data = log.read_bytes()
+    _rejected_log(data, grant, grant.number, grant.trial_id, grant.previous_sha256, balance)
+    digest = sha256(data).hexdigest()
+    _exclusive(ledger / f"{_BATCH_NAME}-{grant.number}.rejected.json",
+               _canonical(dict(log_sha256=digest, receipt_sha256=sha256(record).hexdigest())))
+    return digest
 
 
 def _valid_operator(value):
@@ -269,7 +475,7 @@ def consume_p2_approval(grant: P2Continuation, *, operator: str):
     """Trusted operator only, after verifying the independent approval and all preflight checks."""
     if not _valid_operator(operator):
         raise ValueError("invalid operator")
-    path, record = _verify_scope(grant, consumed=False)
+    path, record, _, _ = _verify_scope(grant, consumed=False)
     _exclusive(path, _canonical(dict(record, operator=operator, consumed_at=datetime.now(timezone.utc).isoformat())))
     # Only this process can continue after successful durable consumption.
     object.__setattr__(grant, "_consumed", True)
@@ -332,17 +538,17 @@ class TrialControl:
         grant = self._continuation
         if (type(grant) is not P2Continuation or not grant._consumed
                 or getattr(self._stream, "mode", None) != "x"
-                or Path(self._stream.name) != _p2_directory() / _NEXT_LOG):
+                or Path(self._stream.name) != _p2_directory() / _log_name(grant.number)):
             raise ValueError("P2 requires an exclusive next ledger")
         object.__setattr__(grant, "_consumed", False)
-        _, record = _verify_scope(grant, consumed=True, starting=True)
-        _exclusive(_p2_directory().parent / "trial-authority" / "VM-6l-P2-after-r05.consumed", record)
-        self.calls = _PRIOR_CALLS
-        self.remaining = _PRIOR_REMAINING
-        self._record("continuation", trial_id=grant.trial_id, case_id=grant.case_id,
-                     previous_sha256=grant.previous_sha256, approval_sha256=grant.approval_sha256,
-                     base=grant.base, prior_generator=8, prior_reviewer=2, prior_reserved_nano_usd=127_711_500,
-                     adopted=0, generator_limit=grant.generator_limit, reviewer_limit=grant.reviewer_limit)
+        _, record, balance, self._scope = _verify_scope(grant, consumed=True, starting=True)
+        _exclusive(_p2_directory().parent / "trial-authority" / f"{_BATCH_NAME}-{grant.number}.consumed", record)
+        self._receipt_bytes = record
+        self._opening = balance
+        self.calls = balance.calls
+        self.remaining = balance.remaining
+        self._record("continuation", **_start_fields(grant, grant.number, grant.trial_id,
+                                                      grant.previous_sha256, balance))
 
     @classmethod
     def from_environment(cls, env, config, *, continuation=None):
@@ -371,7 +577,7 @@ class TrialControl:
             if not continuation._consumed:
                 raise ValueError("P2 approval was not consumed in this process")
             _verify_scope(continuation, consumed=True)
-            name = _NEXT_LOG
+            name = _log_name(continuation.number)
         stream = (directory / name).open("x", encoding="utf8")
         try:
             return cls(phase, stream, continuation=continuation)
@@ -484,6 +690,17 @@ class TrialControl:
             self._record("question", number=counts["questions"])
             return True
 
+    def _batch_active(self):
+        if self._continuation is None:
+            return True
+        try:
+            _, record, opening, scope = _verify_scope(self._continuation, consumed=True, finishing=True)
+            if record != self._receipt_bytes or opening != self._opening or scope != self._scope:
+                return self.stop("approval_mismatch")
+        except (ValueError, OSError, KeyError, TypeError, IndexError):
+            return self.stop("approval_unavailable")
+        return True
+
     def authorize(self):
         """Commit permission immediately before ask_result, after session setup."""
         with self._lock:
@@ -491,7 +708,7 @@ class TrialControl:
                 return False
             if self._cancel is not None and self._cancel.is_set():
                 return self.stop("cancelled")
-            return True
+            return self._batch_active()
 
     def _reserve(self, request, config, options):
         if self.stopped:
@@ -511,8 +728,11 @@ class TrialControl:
                 return self.stop("case_mismatch")
             limits = {LLMRole.SCENARIO_GENERATOR: self._continuation.generator_limit,
                       LLMRole.SCENARIO_REVIEWER: self._continuation.reviewer_limit}
-        if self._continuation is not None and self.calls - _PRIOR_CALLS >= 4:
-            return self.stop("call_limit")
+        if self._continuation is not None:
+            if not self._batch_active():
+                return None
+            if self.calls - self._opening.calls >= 4 or self.calls - _PRIOR_CALLS >= self._scope["total_limit"]:
+                return self.stop("call_limit")
         if self.calls >= self._limit or counts[role] >= limits[role]:
             return self.stop("call_limit")
         if self.phase == "P3" and role != LLMRole.DEDUCTION_ANALYZER and counts[role] >= counts["questions"]:
@@ -534,8 +754,10 @@ class TrialControl:
         output = OUTPUT_LIMITS[role]
         # Reserve all three possible SDK attempts at the cache-write rate.
         reserved = 3 * (estimate * 125 + output * 500)
-        if self._continuation is not None and _PRIOR_REMAINING - self.remaining + reserved > _ADDITIONAL_LIMIT:
-            return self.stop("budget_limit")
+        if self._continuation is not None:
+            if (self._opening.remaining - self.remaining + reserved > _ADDITIONAL_LIMIT
+                    or _PRIOR_REMAINING - self.remaining + reserved > self._scope["max_additional_nano_usd"]):
+                return self.stop("budget_limit")
         if reserved > self.remaining:
             return self.stop("budget_limit")
         self.calls += 1
