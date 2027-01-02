@@ -95,6 +95,67 @@ class GenerationPipelineTests(unittest.TestCase):
         self.assertEqual(failed[-1]["code"], "single_intent_route_required")
         self.assertEqual([row["action"] for row in failed], ["retry", "retry", "retry", "exhausted"])
         self.assertNotIn("FT-999", str(rows))
+        self.assertEqual([row.get("reference_diagnostic") for row in failed], [None, None, "clue_fact", None])
+        self.assertEqual([row["stage"] for row in rows if row["trial"] == 3],
+                         ["generation", "references_assets_constraints"])
+
+    def test_reference_diagnostics_through_pipeline(self):
+        from game.scenario_validation import _condition_leaves
+
+        for code, section, field, value in (
+            ("actor", "truth", "actor_id", "unknown_person"),
+            ("speaker", "testimonies", "speaker_id", "unknown_person"),
+            ("contradiction_fact", "testimonies", "contradicts_fact_ids", ["FT-999"]),
+            ("clue_fact", "clues", "fact_ids", ["FT-999"]),
+            ("clue_testimony", "clues", "testimony_ids", ["TS-999"]),
+            ("disclosure_target", "disclosure_rules", "target_clue_id", "CL-999"),
+            ("condition_clue", "conditions", "clue_id", "CL-999"),
+            ("condition_intent", "conditions", "intent_ids", ["ask_unknown"]),
+        ):
+            with self.subTest(code=code):
+                data = json.loads(_fixture())
+                if section == "conditions":
+                    target = next(leaf for rule in data["disclosure_rules"]
+                                  for leaf in _condition_leaves(rule["conditions"]) if field in leaf)
+                elif section == "truth":
+                    target = data[section]
+                else:
+                    target = data[section][0]
+                target[field] = value
+                self.script([_success(_raw(data).decode()), _success(_fixture().decode())], _reviews())
+                rows = []
+                result = run_scenario_generation(_request(), self.open_provider, observe=lambda **row: rows.append(row))
+                self.assert_counts(result, 2, 2, 3)
+                self.assertEqual(rows[1]["reference_diagnostic"], code)
+                self.assertEqual(rows[1]["code"], "invalid_reference")
+                self.assertEqual(rows[1]["stage"], "references_assets_constraints")
+                self.assertNotIn(str(value), str(rows))
+
+    def test_reference_observer_compatibility_and_failure(self):
+        data = json.loads(_fixture())
+        data["truth"]["actor_id"] = "unknown_person"
+        rejected = _success(_raw(data).decode())
+        seen = []
+
+        def legacy(*, trial, stage, result, category, code, reviewer, action, json_diagnostic):
+            seen.append(stage)
+
+        self.script([rejected, _success(_fixture().decode())], _reviews())
+        result = run_scenario_generation(_request(), self.open_provider, observe=legacy)
+        self.assert_counts(result, 2, 2, 3)
+        self.assertEqual(seen.count("references_assets_constraints"), 2)
+
+        def failing(*, reference_diagnostic=None, **row):
+            if reference_diagnostic is not None:
+                seen.append(reference_diagnostic)
+                raise TypeError("private")
+
+        self.script([rejected])
+        with self.assertRaises(ScenarioGenerationError) as raised:
+            run_scenario_generation(_request(), self.open_provider, observe=failing)
+        self.assertNotIn("private", str(raised.exception))
+        self.assertEqual(seen.count("actor"), 1)
+        self.assertEqual(self.fake.call_count, 1)
 
     def test_review_diagnostics_distinguish_verdicts_and_invalid_responses(self):
         for index, stage in enumerate(("semantic", "fairness", "disclosure")):

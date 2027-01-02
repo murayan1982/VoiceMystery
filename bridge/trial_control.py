@@ -15,6 +15,7 @@ from time import monotonic
 from bridge.provider_contract import LLMRole
 from game.scenario_generation_prompt import _SCHEMA_SHA256, generation_format, generation_output
 from game.scenario_semantic_review import _CODES
+from game.scenario_validation import reference_diagnostic as safe_reference
 
 MODEL = "gpt-6-luna"
 OUTPUT_LIMITS = {
@@ -73,7 +74,7 @@ def _p2_directory() -> Path:
     return Path.home() / ".voicemystery" / "trial-control"
 
 
-# The only eligible predecessor is the formally accepted R02 terminal record.
+# Both formally accepted records are required. Only R05 can be continued.
 _R02_ID = "VM-6l-P2-R02-20270101-01"
 _R02_SHA256 = {
     "log": "6d2765ef1ba1cbbd233bdf80703b3e8901b4691c9f19ab1ff2b298e462db7610",
@@ -82,9 +83,16 @@ _R02_SHA256 = {
     "approval": "5dfe2002ab10966dc994adf36e4cd3f25c6f9198465aab91dcd3a0fb2eff5751",
     "local": "9069f11e1d8e99deeefdffcc2b61b4a6ad2beab002315072a5672cf96452fd1c",
 }
-_NEXT_LOG = "VM-6l-P2-next.jsonl"
-_PRIOR_CALLS = 9
-_PRIOR_REMAINING = 487_096_500
+_R05_ID = "VM-6l-P2-R05-20270101-01"
+_R05_SHA256 = {
+    "log": "c29a0619957847fdd03a91ed0cd83c7923dcdfdc2a32924abe85d2f042bfbf1d",
+    "consumed": "8d6ee884cb1337e7663c2c8e53fd652172f801320760de34e06c4aafb469b6ba",
+    "approval": "536629b364e2ad93b0f78aa6e29e2e17636a59b0bb91b3f6c7ce0765c9291e62",
+    "registration": "15efd8270b66096bb078588fee1b483407e8bb5d7a67081b04b69efc7edb60f0",
+}
+_NEXT_LOG = "VM-6l-P2-after-r05.jsonl"
+_PRIOR_CALLS = 10
+_PRIOR_REMAINING = 472_288_500
 _ADDITIONAL_LIMIT = 33_504_000
 
 
@@ -146,7 +154,7 @@ def _verify_previous():
     if (start.get("event") != "continuation" or start.get("trial_id") != _R02_ID
             or start.get("case_id") != "CASE-002" or start.get("adopted") != 0
             or terminal.get("event") != "stop" or terminal.get("reason") != "diagnostic_rejected"
-            or terminal.get("calls") != _PRIOR_CALLS or terminal.get("remaining_nano_usd") != _PRIOR_REMAINING
+            or terminal.get("calls") != 9 or terminal.get("remaining_nano_usd") != 487_096_500
             or any(row.get("event") == "started" for row in rows)
             or scope.get("trial_id") != _R02_ID or scope.get("case_id") != "CASE-002"
             or scope.get("conditions") != {} or scope.get("generator_limit") != 1
@@ -160,9 +168,45 @@ def _verify_previous():
         raise ValueError("P2 predecessor mismatch")
 
 
+def _verify_r05(directory, authority, ledger):
+    previous = _R02_SHA256["log"]
+    approval = _R05_SHA256["approval"]
+    registration = _R05_SHA256["registration"]
+    log = _read(directory / "VM-6l-P2-next.jsonl", _R05_SHA256["log"])
+    rows = [json.loads(line) for line in log.splitlines()]
+    start, terminal = rows[0], rows[-1]
+    scope = dict(format="VM-P2-next-v1", trial_id=_R05_ID,
+                 base="af8911205f8677355136b540be388083b3cc4f45",
+                 case_id="CASE-002", conditions={}, provider="openai", model=MODEL,
+                 generator_limit=1, reviewer_limit=3, total_limit=4,
+                 max_additional_nano_usd=_ADDITIONAL_LIMIT, previous_sha256=previous,
+                 launcher_sha256="1984dc1e4c5725b1927259b76bd5f1cf7056fc19cedf7cbd8e7be09dafa27140",
+                 schema_sha256=_SCHEMA_SHA256)
+    original = _read(authority / "VM-6l-P2-next.approval.json", approval)
+    registered = _read(ledger / f"{_R05_ID}.registration.json", registration)
+    external = _read(ledger / f"{previous}.next.consumed.json", _R05_SHA256["consumed"])
+    local = _read(authority / "VM-6l-P2-next.consumed", _R05_SHA256["consumed"])
+    consumed = json.loads(external)
+    expected_start = dict(event="continuation", phase="P2", case=None, model=MODEL, calls=9,
+                          remaining_nano_usd=487_096_500, trial_id=_R05_ID, case_id="CASE-002",
+                          previous_sha256=previous, approval_sha256=approval, base=scope["base"],
+                          prior_generator=7, prior_reviewer=2, prior_reserved_nano_usd=112_903_500,
+                          adopted=0, generator_limit=1, reviewer_limit=3)
+    expected_terminal = dict(event="stop", phase="P2", case=1, model=MODEL, calls=_PRIOR_CALLS,
+                             remaining_nano_usd=_PRIOR_REMAINING, reason="diagnostic_rejected")
+    if (_canonical(start) != _canonical(expected_start) or _canonical(terminal) != _canonical(expected_terminal)
+            or any(row.get("event") in ("started", "stop", "continuation") for row in rows[1:-1])
+            or original != _canonical(scope)
+            or registered != _canonical(dict(scope, approval_sha256=approval, status="REGISTERED_UNUSED"))
+            or external != local or consumed.get("status") != "CONSUMED"
+            or consumed.get("trial_id") != _R05_ID or consumed.get("previous_sha256") != previous
+            or consumed.get("registration_sha256") != registration or consumed.get("approval_sha256") != approval):
+        raise ValueError("P2 R05 predecessor mismatch")
+
+
 def _verify_scope(grant: P2Continuation, *, consumed: bool, starting: bool = False):
-    if (type(grant) is not P2Continuation or grant.trial_id.casefold() == _R02_ID.casefold()
-            or grant.previous_sha256 != _R02_SHA256["log"]
+    if (type(grant) is not P2Continuation or grant.trial_id.casefold() in {_R02_ID.casefold(), _R05_ID.casefold()}
+            or grant.previous_sha256 != _R05_SHA256["log"]
             or not all(type(value) is str and re.fullmatch(r"[0-9a-f]{64}", value)
                        for value in (grant.approval_sha256, grant.launcher_sha256))
             or type(grant.base) is not str or not re.fullmatch(r"[0-9a-f]{40}", grant.base)):
@@ -171,10 +215,11 @@ def _verify_scope(grant: P2Continuation, *, consumed: bool, starting: bool = Fal
     directory = _p2_directory()
     authority = directory.parent / "trial-authority"
     ledger = _ledger_directory()
-    approval = authority / "VM-6l-P2-next.approval.json"
+    _verify_r05(directory, authority, ledger)
+    approval = authority / "VM-6l-P2-after-r05.approval.json"
     registration = ledger / f"{grant.trial_id}.registration.json"
     branch = ledger / f"{grant.previous_sha256}.next.consumed.json"
-    expected = dict(format="VM-P2-next-v1", trial_id=grant.trial_id, base=grant.base,
+    expected = dict(format="VM-P2-after-r05-v1", trial_id=grant.trial_id, base=grant.base,
                     case_id=grant.case_id, conditions={}, provider="openai", model=MODEL,
                     generator_limit=grant.generator_limit, reviewer_limit=grant.reviewer_limit,
                     total_limit=4, max_additional_nano_usd=_ADDITIONAL_LIMIT,
@@ -187,16 +232,18 @@ def _verify_scope(grant: P2Continuation, *, consumed: bool, starting: bool = Fal
     if registered != _canonical(dict(expected, approval_sha256=grant.approval_sha256,
                                      status="REGISTERED_UNUSED")):
         raise ValueError("P2 registration mismatch")
-    allowed = {f"{_R02_ID}.registration.json", f"{_R02_ID}.consumed.json", registration.name}
+    allowed = {f"{_R02_ID}.registration.json", f"{_R02_ID}.consumed.json",
+               f"{_R05_ID}.registration.json", f'{_R02_SHA256["log"]}.next.consumed.json', registration.name}
     if consumed:
         allowed.add(branch.name)
-    logs = {"VM-6l-P2.jsonl"}
+    logs = {"VM-6l-P2.jsonl", "VM-6l-P2-next.jsonl"}
     if starting:
         logs.add(_NEXT_LOG)
     if ({p.name for p in ledger.iterdir()} != allowed
             or {p.name for p in directory.iterdir()} != logs
             or {p.name for p in authority.iterdir()} != {"VM-6l-P2-R02.approval.json",
-                                                         "VM-6l-P2-R02.consumed", approval.name}):
+                                                         "VM-6l-P2-R02.consumed", approval.name,
+                                                         "VM-6l-P2-next.approval.json", "VM-6l-P2-next.consumed"}):
         raise ValueError("unexpected P2 record")
     expected_record = dict(status="CONSUMED", trial_id=grant.trial_id,
                            approval_sha256=grant.approval_sha256, previous_sha256=grant.previous_sha256,
@@ -289,12 +336,12 @@ class TrialControl:
             raise ValueError("P2 requires an exclusive next ledger")
         object.__setattr__(grant, "_consumed", False)
         _, record = _verify_scope(grant, consumed=True, starting=True)
-        _exclusive(_p2_directory().parent / "trial-authority" / "VM-6l-P2-next.consumed", record)
+        _exclusive(_p2_directory().parent / "trial-authority" / "VM-6l-P2-after-r05.consumed", record)
         self.calls = _PRIOR_CALLS
         self.remaining = _PRIOR_REMAINING
         self._record("continuation", trial_id=grant.trial_id, case_id=grant.case_id,
                      previous_sha256=grant.previous_sha256, approval_sha256=grant.approval_sha256,
-                     base=grant.base, prior_generator=7, prior_reviewer=2, prior_reserved_nano_usd=112_903_500,
+                     base=grant.base, prior_generator=8, prior_reviewer=2, prior_reserved_nano_usd=127_711_500,
                      adopted=0, generator_limit=grant.generator_limit, reviewer_limit=grant.reviewer_limit)
 
     @classmethod
@@ -387,7 +434,7 @@ class TrialControl:
             return True
 
     def validation(self, *, trial, stage, result, category, code, reviewer, action,
-                   json_diagnostic=None, semantic_diagnostic=None):
+                   json_diagnostic=None, semantic_diagnostic=None, reference_diagnostic=None):
         """Record only the pipeline's fixed identifiers, never the candidate or reviewer body."""
         with self._lock:
             if self._stream.closed:
@@ -397,6 +444,12 @@ class TrialControl:
             }:
                 reviewer = "provider_error"
             details = {}
+            if (stage, result, category, code, reviewer) == (
+                    "references_assets_constraints", "fail", "references_assets_constraints",
+                    "invalid_reference", None):
+                reference = safe_reference(reference_diagnostic)
+                if reference is not None:
+                    details["reference_diagnostic"] = reference
             if semantic_diagnostic is not None:
                 valid_stage = (stage, result, category, code, reviewer) == (
                     "semantic", "fail", "semantic_consistency", "semantic_inconsistency", "rejected")

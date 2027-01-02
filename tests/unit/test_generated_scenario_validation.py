@@ -156,7 +156,8 @@ class GeneratedScenarioValidationTests(unittest.TestCase):
                 for part in path[:-1]:
                     target = target[part]
                 target[path[-1]] = value
-                self.assert_rejected(_request(), _candidate(_raw(data)), code, _CONSTRAINTS)
+                error = self.assert_rejected(_request(), _candidate(_raw(data)), code, _CONSTRAINTS)
+                self.assertEqual(error.reference_diagnostic, "clue_fact" if code == "invalid_reference" else None)
 
     def test_common_reachability_and_cycle_errors(self):
         """GSV-25, GSV-52."""

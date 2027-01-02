@@ -17,7 +17,7 @@ from game.scenario_generation import (
     generate_scenario,
 )
 from game.scenario_reachability import ReachabilityRoute, find_required_clue_route
-from game.scenario_validation import parse_validated_scenario
+from game.scenario_validation import parse_validated_scenario, reference_diagnostic as safe_reference
 
 MAX_ATTEMPTS = 4
 MAX_REGENERATIONS = MAX_ATTEMPTS - 1
@@ -91,20 +91,29 @@ class _Attempt:
     reviews: int = 0
 
     def record(self, stage, result, *, category=None, code=None, reviewer=None, action=None,
-               json_diagnostic=None, semantic_diagnostic=None):
+               json_diagnostic=None, semantic_diagnostic=None, reference_diagnostic=None):
         if self.observe is not None:
             try:
                 details = {}
-                if semantic_diagnostic is not None:
-                    # Old observers accept the original keyword list only. Never retry a failed observer.
+                if (stage, result, category, code, reviewer) == (
+                        "references_assets_constraints", "fail", "references_assets_constraints",
+                        "invalid_reference", None):
+                    reference_diagnostic = safe_reference(reference_diagnostic)
+                else:
+                    reference_diagnostic = None
+                if semantic_diagnostic is not None or reference_diagnostic is not None:
+                    # Never retry a failed observer, including legacy callbacks.
                     try:
                         parameters = signature(self.observe).parameters
                     except (TypeError, ValueError):
                         parameters = {}
-                    named = parameters.get("semantic_diagnostic")
-                    if ((named is not None and named.kind in (Parameter.KEYWORD_ONLY, Parameter.POSITIONAL_OR_KEYWORD))
-                            or any(p.kind is Parameter.VAR_KEYWORD for p in parameters.values())):
-                        details["semantic_diagnostic"] = semantic_diagnostic
+                    accepts_kwargs = any(p.kind is Parameter.VAR_KEYWORD for p in parameters.values())
+                    for key, value in (("semantic_diagnostic", semantic_diagnostic),
+                                       ("reference_diagnostic", reference_diagnostic)):
+                        named = parameters.get(key)
+                        if value is not None and (accepts_kwargs or (named is not None and named.kind in (
+                                Parameter.KEYWORD_ONLY, Parameter.POSITIONAL_OR_KEYWORD))):
+                            details[key] = value
                 self.observe(trial=self.number, stage=stage, result=result, category=category,
                              code=code, reviewer=reviewer, action=action, json_diagnostic=json_diagnostic, **details)
             except Exception:
@@ -154,7 +163,8 @@ class _Attempt:
                     reviewer=reviewer, action=action,
                     json_diagnostic=getattr(error, "json_diagnostic", None) if code == "invalid_json" else None,
                     semantic_diagnostic=getattr(error, "semantic_diagnostic", None)
-                    if stage == "semantic" and code == "semantic_inconsistency" else None)
+                    if stage == "semantic" and code == "semantic_inconsistency" else None,
+                    reference_diagnostic=getattr(error, "reference_diagnostic", None))
 
     def forward(self, provider: LLMProvider, request: LLMRequest) -> ProviderResult[str]:
         _check_cancelled(self.cancelled)

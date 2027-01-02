@@ -23,10 +23,21 @@ _MESSAGES = {
 type _Object = dict[str, Any]
 
 
+_REFERENCE_DIAGNOSTICS = frozenset({
+    "actor", "speaker", "contradiction_fact", "clue_fact", "clue_testimony",
+    "disclosure_target", "condition_clue", "condition_intent",
+})
+
+
+def reference_diagnostic(value):
+    return value if type(value) is str and value in _REFERENCE_DIAGNOSTICS else None
+
+
 class ScenarioValidationError(ValueError):
     """A reference, local rule, or reachability check failed."""
 
-    def __init__(self, code: str) -> None:
+    def __init__(self, code: str, *, reference=None) -> None:
+        self.reference_diagnostic = reference_diagnostic(reference) if code == "invalid_reference" else None
         self.code = code
         super().__init__(_MESSAGES[code])
 
@@ -58,7 +69,7 @@ def _validate_references(scenario: _Object, required_clues: set[str]) -> None:
     intents = {item["id"] for item in scenario["intents"]}
     truth = scenario["truth"]
     if truth["actor_id"] not in characters:
-        raise ScenarioValidationError("invalid_reference")
+        raise ScenarioValidationError("invalid_reference", reference="actor")
 
     vocabulary = {
         category: {candidate["id"] for candidate in candidates}
@@ -71,26 +82,28 @@ def _validate_references(scenario: _Object, required_clues: set[str]) -> None:
 
     for testimony in scenario["testimonies"]:
         contradictions = testimony["contradicts_fact_ids"]
-        if testimony["speaker_id"] not in characters or not facts.issuperset(contradictions):
-            raise ScenarioValidationError("invalid_reference")
+        if testimony["speaker_id"] not in characters:
+            raise ScenarioValidationError("invalid_reference", reference="speaker")
+        if not facts.issuperset(contradictions):
+            raise ScenarioValidationError("invalid_reference", reference="contradiction_fact")
         expects_contradictions = testimony["truthfulness"] != "true"
         if bool(contradictions) != expects_contradictions:
             raise ScenarioValidationError("invalid_testimony")
 
     for clue in scenario["clues"]:
-        if not facts.issuperset(clue["fact_ids"]) or not testimonies.issuperset(
-            clue["testimony_ids"]
-        ):
-            raise ScenarioValidationError("invalid_reference")
+        if not facts.issuperset(clue["fact_ids"]):
+            raise ScenarioValidationError("invalid_reference", reference="clue_fact")
+        if not testimonies.issuperset(clue["testimony_ids"]):
+            raise ScenarioValidationError("invalid_reference", reference="clue_testimony")
 
     for rule in scenario["disclosure_rules"]:
         if rule["target_clue_id"] not in clues:
-            raise ScenarioValidationError("invalid_reference")
+            raise ScenarioValidationError("invalid_reference", reference="disclosure_target")
         for leaf in _condition_leaves(rule["conditions"]):
             if leaf["type"] == "clue_discovered" and leaf["clue_id"] not in clues:
-                raise ScenarioValidationError("invalid_reference")
+                raise ScenarioValidationError("invalid_reference", reference="condition_clue")
             if leaf["type"] == "intent_matches" and not intents.issuperset(leaf["intent_ids"]):
-                raise ScenarioValidationError("invalid_reference")
+                raise ScenarioValidationError("invalid_reference", reference="condition_intent")
 
     for deduction in scenario["deduction_rules"].values():
         if not required_clues.issuperset(deduction["evidence_clue_ids"]):

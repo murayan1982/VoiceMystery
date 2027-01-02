@@ -291,6 +291,18 @@ Generatorの改善案1件を受入した。参照先ID集合を先に確定し�
 | VM-6l-P2-R06-generator-prompt-candidate.txt | `29a3793b47bc16e5910a4f8811f565717a7d4468659cc719321b7bac00ec27ff` |
 | VM-6l-P2-R06-SHA256SUMS.txt | `6be752a2a5568569782795f098bc108a655c51e0d6a465b9d9002ecd9847930f` |
 
-P2-R07はREADY / NOT_AUTHORIZED、P2-R08はNOT_AUTHORIZED。
+### VM-6l-P2-R07 参照整合性改善と最終検証
+
+P2-R07はCOMPLETED / ACCEPTED / CLOSED、P2-R07-FINALはVERIFIED / ACCEPTED / CLOSED。R07独立レビュー10/10 PASS、追加独立試験8/8 PASS、R07-FINAL独立レビュー8/8 PASS。未解決指摘0件。
+
+承認済みGeneratorプロンプトを採用し、参照不合格の最初の分岐を固定8分類で記録する。R02→R05の正式証跡を照合し、R05終端からの単回継続に新承認形式 `VM-P2-after-r05-v1` を使用する。既存Schema・Reviewer・検証基準を維持した。実モデルでの改善効果は未検証。
+
+R07-OBS-01はRESOLVED / CLOSED。正常証跡の通過と、改変後のログハッシュを一致させた場合にも開始行・終端行の不正6条件が内容検証で拒否されることを確認した。関連オフライン試験264/264 PASS、Python通常全回帰524/524 PASS（既存518件＋6件、FAIL・ERROR・SKIP各0件）。
+
+最終検証報告書 `VM-6l-P2-R07-FINAL-verification-report.md` のSHA-256は `309203ec9be7db38af5c56e7f2ee17d22598721117288b1758f0d86e65ec5fa3`。R02・R05の正式証跡各5件を保全した。
+
+P2管理枠は総予算$0.60、累計10/32回（Generator 8回、Reviewer 2回）、残り22回、累計概算予約額$0.1277115、管理残額$0.4722885（472288500 nanoUSD）、採用済み事件0件を維持する。
+
+P2-R08はREADY / NOT_AUTHORIZED。
 
 P2第1事件はBLOCKED / REVIEW_REQUIRED、第2事件はNOT_AUTHORIZED、P3以降はNOT_STARTED。正式受入62/83件（74.7%）、Phase 6は11/12件（91.7%）、Phase 6-Nは5/5件（100%）、閉鎖済みの状態を維持する。

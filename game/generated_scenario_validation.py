@@ -11,7 +11,7 @@ from game.scenario_reachability import (
     ReachabilityRoute, ScenarioReachabilityError, find_required_clue_route,
 )
 from game.scenario_schema import DEDUCTION_FIELDS, JsonValue, ScenarioSchemaError
-from game.scenario_validation import ScenarioValidationError, parse_validated_scenario
+from game.scenario_validation import ScenarioValidationError, parse_validated_scenario, reference_diagnostic
 
 _STRUCTURE_CODES = frozenset({
     "size_limit", "invalid_encoding", "invalid_json", "duplicate_key",
@@ -35,6 +35,7 @@ class GeneratedScenarioValidationError(ValueError):
         self.review_result = review_result
         self.json_diagnostic = None
         self.semantic_diagnostic = None
+        self.reference_diagnostic = None
         self.code = code
         self.category = category
         super().__init__(code)
@@ -96,6 +97,8 @@ def _parse(raw_json: bytes) -> dict[str, JsonValue]:
         failure = _failure(error.code)
         if isinstance(error, ScenarioSchemaError):
             failure.json_diagnostic = error.json_diagnostic
+        elif error.code == "invalid_reference":
+            failure.reference_diagnostic = reference_diagnostic(error.reference_diagnostic)
         raise failure from None
     except Exception:
         raise _failure("validation_unavailable") from None

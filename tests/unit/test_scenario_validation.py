@@ -81,21 +81,44 @@ class ScenarioValidationTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, "invalid_json")
 
     def test_unresolved_references_rejected_for_each_kind(self):
-        for path, value in (
-            (("truth", "actor_id"), "unknown_person"),
-            (("testimonies", 0, "speaker_id"), "unknown_person"),
-            (("testimonies", 0, "contradicts_fact_ids"), ["FT-099"]),
-            (("clues", 0, "fact_ids"), ["FT-099"]),
-            (("clues", 0, "testimony_ids"), ["TS-099"]),
-            (("disclosure_rules", 1, "target_clue_id"), "CL-099"),
-            (("disclosure_rules", 2, "conditions"), _seen(99)),
-            (("disclosure_rules", 2, "conditions"), _asked("ask_fixture_1", "ask_unknown")),
+        for path, value, diagnostic in (
+            (("truth", "actor_id"), "unknown_person", "actor"),
+            (("testimonies", 0, "speaker_id"), "unknown_person", "speaker"),
+            (("testimonies", 0, "contradicts_fact_ids"), ["FT-099"], "contradiction_fact"),
+            (("clues", 0, "fact_ids"), ["FT-099"], "clue_fact"),
+            (("clues", 0, "testimony_ids"), ["TS-099"], "clue_testimony"),
+            (("disclosure_rules", 1, "target_clue_id"), "CL-099", "disclosure_target"),
+            (("disclosure_rules", 2, "conditions"), _seen(99), "condition_clue"),
+            (("disclosure_rules", 2, "conditions"), _asked("ask_fixture_1", "ask_unknown"), "condition_intent"),
         ):
             with self.subTest(path=path):
                 scenario = _valid_scenario()
                 scenario["testimonies"][0].update(truthfulness="false", contradicts_fact_ids=["FT-001"])
                 _assign(scenario, path, value)
-                self.assert_rejected(scenario, "invalid_reference")
+                error = self.assert_rejected(scenario, "invalid_reference")
+                self.assertEqual(error.reference_diagnostic, diagnostic)
+                self.assertEqual(str(error), "A scenario reference is unresolved.")
+
+    def test_first_reference_failure_wins(self):
+        scenario = _valid_scenario()
+        original = _valid_scenario()
+        testimony = scenario["testimonies"][0]
+        testimony.update(speaker_id="unknown_person", contradicts_fact_ids=["FT-099"])
+        clue = scenario["clues"][0]
+        clue.update(fact_ids=["FT-099"], testimony_ids=["TS-099"])
+        rule = scenario["disclosure_rules"][1]
+        rule["conditions"] = {"any": [_asked(), {"all": [_asked("ask_unknown"), _seen(99)]}]}
+        for expected, item, key, value in (
+            ("speaker", testimony, "speaker_id", original["testimonies"][0]["speaker_id"]),
+            ("contradiction_fact", testimony, "contradicts_fact_ids", original["testimonies"][0]["contradicts_fact_ids"]),
+            ("clue_fact", clue, "fact_ids", original["clues"][0]["fact_ids"]),
+            ("clue_testimony", clue, "testimony_ids", original["clues"][0]["testimony_ids"]),
+        ):
+            self.assertEqual(self.assert_rejected(scenario, "invalid_reference").reference_diagnostic, expected)
+            item[key] = value
+        self.assertEqual(self.assert_rejected(scenario, "invalid_reference").reference_diagnostic, "condition_intent")
+        rule["conditions"]["any"][1]["all"].reverse()
+        self.assertEqual(self.assert_rejected(scenario, "invalid_reference").reference_diagnostic, "condition_clue")
 
     def test_invalid_reference_in_unneeded_nested_alternative_is_rejected(self):
         for bad_leaf in (_seen(99), _asked("ask_unknown")):

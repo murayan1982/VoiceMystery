@@ -107,9 +107,14 @@ class PromptTests(unittest.TestCase):
             expected = expected.replace("{{" + key + "}}", value)
         self.assertEqual(prompt, expected)
         from hashlib import sha256
+        from game.scenario_generation_prompt import _TEMPLATE
+        self.assertEqual(sha256(_TEMPLATE.encode()).hexdigest(),
+                         "29a3793b47bc16e5910a4f8811f565717a7d4468659cc719321b7bac00ec27ff")
+        for key in values:
+            self.assertEqual(_TEMPLATE.count("{{" + key + "}}"), 1)
         from game.scenario_generation_prompt import generation_output
         self.assertEqual(sha256(re.search(r"(?s)```text\n(.*?)```", doc)[1].encode()).hexdigest(),
-                         "cbcfd63859fbf71f86cc5db0b1c3b8b0a22eb8012672d809aa7502a23c296850")
+                         "863d66ead0205007575858846f4333e3a89d8c5265d6df963b9f1a006e63f2b8")
         self.assertEqual(list(generation_output()["schema"]["properties"]), list(json.loads(_fixture("002"))))
         for instruction in ("14キーを各一度", "単一JSON", "Markdown、説明", "修復・補完は禁止",
                             "構文と型・個数・長さを確認", "深度4、32ノード以内", "別解を排除"):
@@ -132,14 +137,14 @@ class PromptTests(unittest.TestCase):
             ("missing_item", 120), ("actor", 60), ("method", 100), ("motive", 100), ("location", 100),
         )}
         output = generation_output()
-        self.assertEqual(generator_input(_prompt(_REQUEST), output), 6720)
+        self.assertEqual(generator_input(_prompt(_REQUEST), output), 6939)
         self.assertEqual(generator_input(_prompt(ScenarioGenerationRequest("trial", "CASE-003", conditions)),
-                                         output), 7473)
+                                         output), 7692)
         estimates = []
         for category in ValidationCategory:
             request = ScenarioGenerationRequest("trial", "CASE-003", conditions, (category,))
             estimates.append(generator_input(_prompt(request), output))
-        self.assertEqual(max(estimates), 7489)
+        self.assertEqual(max(estimates), 7707)
 
     def test_condition_depth_and_node_limits(self):
         leaf = {"type": "clue_discovered", "clue_id": "CL-001"}

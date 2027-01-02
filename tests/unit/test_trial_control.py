@@ -81,13 +81,40 @@ def _next_scope(test, folder, *, consume=True):
         path.write_bytes(prior[name])
     pins = {key: sha256(data).hexdigest() for key, data in prior.items()}
     test.enterContext(patch.object(trial_control, "_R02_SHA256", pins))
-    scope = dict(format="VM-P2-next-v1", trial_id="fake-next", case_id="CASE-002", conditions={},
+    previous = pins["log"]
+    r05 = dict(format="VM-P2-next-v1", trial_id=trial_control._R05_ID, case_id="CASE-002", conditions={},
+               base="af8911205f8677355136b540be388083b3cc4f45",
+               launcher_sha256="1984dc1e4c5725b1927259b76bd5f1cf7056fc19cedf7cbd8e7be09dafa27140",
+               previous_sha256=previous, schema_sha256=trial_control._SCHEMA_SHA256, generator_limit=1,
+               reviewer_limit=3, total_limit=4, max_additional_nano_usd=33504000, provider="openai", model="gpt-6-luna")
+    approval = trial_control._canonical(r05)
+    pin = sha256(approval).hexdigest()
+    registration = trial_control._canonical(dict(r05, approval_sha256=pin, status="REGISTERED_UNUSED"))
+    consumed = trial_control._canonical(dict(trial_id=r05["trial_id"], status="CONSUMED",
+                                             approval_sha256=pin, previous_sha256=previous,
+                                             registration_sha256=sha256(registration).hexdigest()))
+    start = dict(event="continuation", phase="P2", case=None, model="gpt-6-luna", calls=9,
+                 remaining_nano_usd=487096500, trial_id=r05["trial_id"], case_id="CASE-002",
+                 previous_sha256=previous, approval_sha256=pin, base=r05["base"], prior_generator=7,
+                 prior_reviewer=2, prior_reserved_nano_usd=112903500, adopted=0, generator_limit=1, reviewer_limit=3)
+    stop = dict(event="stop", phase="P2", case=1, model="gpt-6-luna", calls=10,
+                remaining_nano_usd=472288500, reason="diagnostic_rejected")
+    log = b"\n".join(map(trial_control._canonical, (start, stop))) + b"\n"
+    (directory / "VM-6l-P2-next.jsonl").write_bytes(log)
+    (authority / "VM-6l-P2-next.approval.json").write_bytes(approval)
+    (ledger / f"{r05['trial_id']}.registration.json").write_bytes(registration)
+    (ledger / f"{previous}.next.consumed.json").write_bytes(consumed)
+    (authority / "VM-6l-P2-next.consumed").write_bytes(consumed)
+    pins = {key: sha256(data).hexdigest() for key, data in
+            dict(log=log, approval=approval, registration=registration, consumed=consumed).items()}
+    test.enterContext(patch.object(trial_control, "_R05_SHA256", pins))
+    scope = dict(format="VM-P2-after-r05-v1", trial_id="fake-next", case_id="CASE-002", conditions={},
                  base="a" * 40, launcher_sha256="b" * 64, previous_sha256=pins["log"],
                  schema_sha256=trial_control._SCHEMA_SHA256, generator_limit=1, reviewer_limit=3,
                  total_limit=4, max_additional_nano_usd=33504000, provider="openai", model="gpt-6-luna")
     data = trial_control._canonical(scope)
     pin = sha256(data).hexdigest()
-    (authority / "VM-6l-P2-next.approval.json").write_bytes(data)
+    (authority / "VM-6l-P2-after-r05.approval.json").write_bytes(data)
     (ledger / "fake-next.registration.json").write_bytes(
         trial_control._canonical(dict(scope, approval_sha256=pin, status="REGISTERED_UNUSED")))
     grant = P2Continuation("fake-next", "CASE-002", 1, 3, previous_sha256=pins["log"],
@@ -147,13 +174,13 @@ class TrialLimitsTests(unittest.TestCase):
             self.assertFalse(list(Path(folder).iterdir()))
         directory, env, grant = _next_scope(self, Path(self.enterContext(TemporaryDirectory())))
         control = TrialControl.from_environment(env, self.config, continuation=grant)
-        self.assertEqual((control.calls, control.remaining), (9, 487_096_500))
+        self.assertEqual((control.calls, control.remaining), (10, 472_288_500))
         with self.assertRaises(ValueError):
             TrialControl.from_environment(env, self.config, continuation=grant)
         control.close()
         with self.assertRaises(ValueError):
             TrialControl.from_environment(env, self.config, continuation=grant)
-        self.assertEqual({f.name for f in directory.iterdir()}, {"VM-6l-P2.jsonl", "VM-6l-P2-next.jsonl"})
+        self.assertEqual({f.name for f in directory.iterdir()}, {"VM-6l-P2.jsonl", "VM-6l-P2-next.jsonl", "VM-6l-P2-after-r05.jsonl"})
 
     def test_p2_continuation_is_bound_to_the_approved_ledger_and_case(self):
         with self.assertRaises(ValueError):
@@ -171,10 +198,10 @@ class TrialLimitsTests(unittest.TestCase):
             for _ in range(3):
                 self.assertIsNotNone(control.call(LLMRequest("review", REVIEW, "fixture", case_id="CASE-002"), self.config, self.ask))
             self.assertIsNone(control.call(request, self.config, self.ask))
-            self.assertEqual((control.calls, self.ask.call_count), (13, 4))
-            rows = [json.loads(line) for line in (directory / "VM-6l-P2-next.jsonl").read_text().splitlines()]
-            self.assertEqual((rows[0]["prior_generator"], rows[0]["prior_reviewer"]), (7, 2))
-            self.assertEqual(rows[0]["prior_reserved_nano_usd"], 112_903_500)
+            self.assertEqual((control.calls, self.ask.call_count), (14, 4))
+            rows = [json.loads(line) for line in (directory / "VM-6l-P2-after-r05.jsonl").read_text().splitlines()]
+            self.assertEqual((rows[0]["prior_generator"], rows[0]["prior_reviewer"]), (8, 2))
+            self.assertEqual(rows[0]["prior_reserved_nano_usd"], 127_711_500)
             self.assertEqual(rows[-1]["reason"], "call_limit")
 
     def test_continuation_rejects_missing_or_wrong_id_at_each_stage(self):
@@ -203,7 +230,7 @@ class TrialLimitsTests(unittest.TestCase):
                         self.assertIsNone(control.call(original, self.config, ask))
                         self.assertEqual((control.calls, control.remaining), before)
                         self.assertEqual(ask.call_count, index)
-                        rows = [json.loads(line) for line in (directory / "VM-6l-P2-next.jsonl").read_text().splitlines()]
+                        rows = [json.loads(line) for line in (directory / "VM-6l-P2-after-r05.jsonl").read_text().splitlines()]
                         self.assertEqual(rows[-1]["reason"], "case_mismatch")
                         self.assertEqual(sum(row["event"] == "reserved" for row in rows), index)
                     finally:
@@ -253,9 +280,61 @@ class TrialLimitsTests(unittest.TestCase):
         control = TrialControl.from_environment(env, self.config, continuation=grant)
         control.close()
         self.assertEqual(prior.read_bytes(), original)
-        self.assertEqual(control.calls, 9)
+        self.assertEqual(control.calls, 10)
         with self.assertRaises(ValueError):
             TrialControl.from_environment(env, self.config, continuation=grant)
+
+    def test_r05_chain_and_new_scope_fail_closed(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        directory, env, grant = _next_scope(self, folder, consume=False)
+        ledger = folder / "external"
+        authority = folder / "trial-authority"
+        log = directory / "VM-6l-P2-next.jsonl"
+        for path in (log, authority / "VM-6l-P2-next.approval.json", authority / "VM-6l-P2-next.consumed",
+                     ledger / f"{trial_control._R05_ID}.registration.json",
+                     ledger / f"{trial_control._R02_SHA256['log']}.next.consumed.json"):
+            original = path.read_bytes()
+            path.unlink()
+            with self.assertRaises(OSError):
+                trial_control.consume_p2_approval(grant, operator="offline")
+            path.write_bytes(original + b" ")
+            with self.assertRaises(ValueError):
+                trial_control.consume_p2_approval(grant, operator="offline")
+            path.write_bytes(original)
+        original = log.read_bytes()
+        trial_control._verify_r05(directory, authority, ledger)
+        for index, change in ((0, {"previous_sha256": "0" * 64}), (0, {"prior_generator": 8}),
+                              (0, {"adopted": 1}), (-1, {"reason": "diagnostic_completed"}),
+                              (-1, {"calls": 9}), (-1, {"remaining_nano_usd": 0})):
+            with self.subTest(row=index, change=change):
+                rows = list(map(json.loads, original.splitlines()))
+                rows[index].update(change)
+                log.write_bytes(b"\n".join(map(trial_control._canonical, rows)))
+                # Match the modified bytes and bypass the grant check to exercise the row checks.
+                with patch.dict(trial_control._R05_SHA256, log=sha256(log.read_bytes()).hexdigest()):
+                    with self.assertRaisesRegex(ValueError, "^P2 R05 predecessor mismatch$"):
+                        trial_control._verify_r05(directory, authority, ledger)
+        log.write_bytes(original)
+        for changed in (replace(grant, trial_id=trial_control._R05_ID.lower()),
+                        replace(grant, previous_sha256=trial_control._R02_SHA256["log"]),
+                        replace(grant, base="f" * 40), replace(grant, launcher_sha256="f" * 64),
+                        replace(grant, approval_sha256=trial_control._R05_SHA256["approval"])):
+            with self.assertRaises(ValueError):
+                trial_control.consume_p2_approval(changed, operator="offline")
+        approval = authority / "VM-6l-P2-after-r05.approval.json"
+        original = approval.read_bytes()
+        for change in ({"format": "VM-P2-next-v1"}, {"extra": True}, {"conditions": {"actor": "x"}}):
+            data = trial_control._canonical(json.loads(original) | change)
+            approval.write_bytes(data)
+            with self.assertRaises(ValueError):
+                trial_control.consume_p2_approval(replace(grant, approval_sha256=sha256(data).hexdigest()),
+                                                  operator="offline")
+        approval.write_bytes(original)
+        (ledger / "other.registration.json").write_bytes(b"{}")
+        with self.assertRaises(ValueError):
+            trial_control.consume_p2_approval(grant, operator="offline")
+        self.assertFalse((directory / trial_control._NEXT_LOG).exists())
+        self.assertFalse(grant._consumed)
 
     def test_next_approval_write_failures_latch(self):
         for fault in ("write", "sync", "readback"):
@@ -302,7 +381,7 @@ from types import SimpleNamespace
 folder = Path(sys.argv[1])
 tc._p2_directory = lambda: folder / "trial-control"
 tc._ledger_directory = lambda: folder / "external"
-tc._R02_SHA256 = json.loads(sys.argv[2])
+tc._R02_SHA256, tc._R05_SHA256 = json.loads(sys.argv[2])
 grant = tc.P2Continuation(**json.loads(sys.argv[3]))
 try:
     tc.consume_p2_approval(grant, operator="offline")
@@ -315,14 +394,14 @@ except (FileExistsError, ValueError):
         params = {f.name: getattr(grant, f.name) for f in fields(grant) if f.init}
         isolated = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR") if key in os.environ}
         command = [sys.executable, "-I", "-B", "-c", child, str(folder),
-                   json.dumps(trial_control._R02_SHA256), json.dumps(params)]
+                   json.dumps([trial_control._R02_SHA256, trial_control._R05_SHA256]), json.dumps(params)]
         workers = [subprocess.Popen(command, env=isolated | env, stdout=subprocess.DEVNULL,
                                     stderr=subprocess.PIPE) for _ in range(2)]
         for worker in workers:
             worker.communicate(timeout=15)
         self.assertEqual(sorted(worker.returncode for worker in workers), [0, 3])
         self.assertTrue((directory / trial_control._NEXT_LOG).exists())
-        self.assertTrue((folder / "trial-authority" / "VM-6l-P2-next.consumed").exists())
+        self.assertTrue((folder / "trial-authority" / "VM-6l-P2-after-r05.consumed").exists())
 
     def test_next_maximum_reservation_and_last_response(self):
         directory, control = _open_next(self, Path(self.enterContext(TemporaryDirectory())))
@@ -332,7 +411,7 @@ except (FileExistsError, ValueError):
         reviewer = LLMRequest("r", REVIEW, "a" * 13952, case_id="CASE-002")
         for request in (generator, reviewer, reviewer, reviewer):
             self.assertIsNotNone(control.call(request, self.config, self.ask))
-        self.assertEqual((control.calls, control.remaining), (13, 453_592_500))
+        self.assertEqual((control.calls, control.remaining), (14, 438_784_500))
         self.assertFalse(control.stopped)
         self.assertIsNone(control.call(reviewer, self.config, self.ask))
         self.assertEqual(self.ask.call_count, 4)
@@ -352,7 +431,7 @@ except (FileExistsError, ValueError):
                     continue
                 self.assertIsNotNone(control.call(generator, self.config, ask))
                 if boundary == "budget":
-                    control.remaining = 487096500 - 33504000 + 6072000 - 1
+                    control.remaining = 472288500 - 33504000 + 6072000 - 1
                 elif boundary == "reviewer":
                     for _ in range(3):
                         self.assertIsNotNone(control.call(reviewer, self.config, ask))
@@ -387,6 +466,23 @@ except (FileExistsError, ValueError):
             self.assertEqual((row["input_usage_status"], row["output_usage_status"]), (status, status))
             self.assertIsNone(row["input_tokens"])
             self.assertIsNone(row["output_tokens"])
+
+    def test_reference_log_boundary(self):
+        self.begin()
+        fields = dict(trial=1, stage="references_assets_constraints", result="fail",
+                      category="references_assets_constraints", code="invalid_reference", reviewer=None, action="stop")
+        for code in ("actor", "speaker", "contradiction_fact", "clue_fact", "clue_testimony",
+                     "disclosure_target", "condition_clue", "condition_intent"):
+            self.trial.validation(**fields, reference_diagnostic=code)
+            self.assertEqual(json.loads(self.log.getvalue().splitlines()[-1])["reference_diagnostic"], code)
+        for value in ("private", "actor ", True, 1, ["actor"], {"secret": "private"}, None):
+            self.trial.validation(**fields, reference_diagnostic=value)
+            self.assertNotIn("reference_diagnostic", json.loads(self.log.getvalue().splitlines()[-1]))
+        for change in ({"stage": "semantic"}, {"result": "pass"}, {"result": "cancelled"},
+                       {"category": "structure"}, {"code": "invalid_testimony"}, {"reviewer": "rejected"}):
+            self.trial.validation(**(fields | change), reference_diagnostic="actor")
+            self.assertNotIn("reference_diagnostic", json.loads(self.log.getvalue().splitlines()[-1]))
+        self.assertNotIn("private", self.log.getvalue())
 
     def test_semantic_log_boundary(self):
         counts = dict.fromkeys(trial_control._CODES, 0)
@@ -481,6 +577,8 @@ except (FileExistsError, ValueError):
         self.assertIsNone(self.send(REVIEW))
         self.assertEqual(self.ask.call_count, 1)
         self.begin()
+        with self.assertRaisesRegex(ValueError, "input_limit"):
+            generator_input("a" * (limit + 1), generation_output())
         self.assertIsNone(self.send(prompt="a" * (limit + 1)))
         self.assertEqual(self.ask.call_count, 1)
         self.begin()
@@ -610,12 +708,45 @@ class TrialIPCIntegrationTests(unittest.TestCase):
         self.assertIsNone(self.send("new_generated_game", {"conditions": {}}))
         self.assertEqual(self.terminal()["payload"]["code"], "cancelled")
         self.assertTrue(control.stopped)
-        self.assertEqual((fake.call_count, control.calls), (1, 10))
+        self.assertEqual((fake.call_count, control.calls), (1, 11))
         self.assertFalse(list(self.store._root.rglob("*.json")))
-        rows = [json.loads(line) for line in (directory / "VM-6l-P2-next.jsonl").read_text().splitlines()]
+        rows = [json.loads(line) for line in (directory / "VM-6l-P2-after-r05.jsonl").read_text().splitlines()]
         self.assertEqual(rows[-1]["reason"], "diagnostic_rejected")
         self.assertEqual(rows[-2]["action"], "stop")
         self.assertEqual(self.send("new_generated_game", {"conditions": {}}, "next")["payload"]["code"], "cancelled")
+
+    def test_reference_rejection_and_durable_failure_stop(self):
+        from tests.unit.test_generated_scenario_validation import _fixture, _raw
+
+        for fail_sync in (False, True):
+            with self.subTest(fail_sync=fail_sync):
+                directory, control = _open_next(self, Path(self.enterContext(TemporaryDirectory())))
+                data = json.loads(_fixture())
+                data["clues"][0]["fact_ids"] = ["FT-999"]
+                fake = FakeLLM({GEN: [_success(_raw(data).decode())]})
+                self.setup_controller(fake, trial=control)
+                record = control._record
+
+                def failing(event, **details):
+                    if "reference_diagnostic" in details:
+                        with patch.object(os, "fsync", side_effect=OSError):
+                            return record(event, **details)
+                    return record(event, **details)
+
+                if fail_sync:
+                    control._record = failing
+                self.assertIsNone(self.send("new_generated_game", {"conditions": {}}))
+                self.assertEqual(self.terminal()["payload"]["code"], "cancelled")
+                self.assertTrue(control.stopped)
+                self.assertEqual((fake.call_count, control.calls), (1, 11))
+                self.assertFalse(list(self.store._root.rglob("*.json")))
+                rows = [json.loads(line) for line in (directory / trial_control._NEXT_LOG).read_text().splitlines()]
+                self.assertNotIn("FT-999", str(rows))
+                if not fail_sync:
+                    self.assertEqual(rows[-1]["reason"], "diagnostic_rejected")
+                    self.assertEqual(rows[-2]["reference_diagnostic"], "clue_fact")
+                    self.assertEqual([row["stage"] for row in rows if row["event"] == "validation"],
+                                     ["generation", "references_assets_constraints"])
 
     def test_next_full_approval_and_rejection(self):
         from tests.unit.test_scenario_generation_pipeline import _fixture, _reviews, _response as verdict
@@ -635,7 +766,7 @@ class TrialIPCIntegrationTests(unittest.TestCase):
                 terminal = self.terminal()
                 self.assertTrue(control.stopped)
                 self.assertEqual(fake.call_count, 4 if accepted else 2)
-                self.assertEqual(control.calls, 13 if accepted else 11)
+                self.assertEqual(control.calls, 14 if accepted else 12)
                 rows = [json.loads(line) for line in (directory / trial_control._NEXT_LOG).read_text().splitlines()]
                 if accepted:
                     self.assertEqual(terminal["status"], "ok")
@@ -660,7 +791,7 @@ class TrialIPCIntegrationTests(unittest.TestCase):
         self.assertEqual(self.send("new_generated_game", {"conditions": {"actor": "fixture"}})["payload"]["code"],
                          "cancelled")
         self.assertTrue(control.stopped)
-        self.assertEqual((fake.call_count, control.calls), (0, 9))
+        self.assertEqual((fake.call_count, control.calls), (0, 10))
 
     def test_next_diagnostic_failure_blocks_retry_and_adoption(self):
         from tests.unit.test_scenario_generation_pipeline import _fixture, _response as verdict
