@@ -159,6 +159,23 @@ class GeneratedScenarioValidationTests(unittest.TestCase):
                 error = self.assert_rejected(_request(), _candidate(_raw(data)), code, _CONSTRAINTS)
                 self.assertEqual(error.reference_diagnostic, "clue_fact" if code == "invalid_reference" else None)
 
+    def test_deduction_rules_reject_undefined_and_optional_evidence(self):
+        for number in ("002", "003"):
+            fixture = json.loads(_fixture(number))
+            for field in fixture["deduction_rules"]:
+                for kind in ("undefined", "optional"):
+                    with self.subTest(number=number, field=field, kind=kind):
+                        data = json.loads(_fixture(number))
+                        rule = data["deduction_rules"][field]
+                        if kind == "undefined":
+                            rule["evidence_clue_ids"].append("CL-999")
+                        else:
+                            clue_id = rule["evidence_clue_ids"][0]
+                            next(c for c in data["clues"] if c["id"] == clue_id)["required"] = False
+                        error = self.assert_rejected(_request(number), _candidate(_raw(data), number=number),
+                                                     "invalid_evidence", _CONSTRAINTS)
+                        self.assertIsNone(error.reference_diagnostic)
+
     def test_common_reachability_and_cycle_errors(self):
         """GSV-25, GSV-52."""
         data = json.loads(_fixture())

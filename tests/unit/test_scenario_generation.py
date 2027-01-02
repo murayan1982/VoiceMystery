@@ -109,12 +109,12 @@ class PromptTests(unittest.TestCase):
         from hashlib import sha256
         from game.scenario_generation_prompt import _TEMPLATE
         self.assertEqual(sha256(_TEMPLATE.encode()).hexdigest(),
-                         "29a3793b47bc16e5910a4f8811f565717a7d4468659cc719321b7bac00ec27ff")
+                         "3a4f6e95024d7c11bd5f4217f5f1db953d312ffe6a06bf250d79166d774caaf5")
         for key in values:
             self.assertEqual(_TEMPLATE.count("{{" + key + "}}"), 1)
         from game.scenario_generation_prompt import generation_output
         self.assertEqual(sha256(re.search(r"(?s)```text\n(.*?)```", doc)[1].encode()).hexdigest(),
-                         "863d66ead0205007575858846f4333e3a89d8c5265d6df963b9f1a006e63f2b8")
+                         "d5e2a11490c2357114bd528a3963d24d8da71c9c30289d79ffb86a9ff5f656dc")
         self.assertEqual(list(generation_output()["schema"]["properties"]), list(json.loads(_fixture("002"))))
         for instruction in ("14キーを各一度", "単一JSON", "Markdown、説明", "修復・補完は禁止",
                             "構文と型・個数・長さを確認", "深度4、32ノード以内", "別解を排除"):
@@ -129,6 +129,11 @@ class PromptTests(unittest.TestCase):
         self.assertIn("屋敷の書斎一か所", prompt)
         self.assertIn("対話者はエレナ一人のみ", prompt)
         self.assertIn("非対話者に立ち絵は付けない", prompt)
+        steps = ("1 真相と時系列", "2 宣言と資料", "3 証拠を確定", "required=true",
+                 "4 推理規則", "必須集合から選び", "evidence_clue_ids", "任意証拠・未定義IDは禁止",
+                 "5 開示と取得", "0〜4ターン", "6 照合", "四規則の全IDの必須集合への所属")
+        positions = [prompt.index(step) for step in steps]
+        self.assertEqual(positions, sorted(positions))
 
     def test_prompt_estimate_with_maximum_conditions(self):
         from bridge.trial_control import generator_input
@@ -137,14 +142,17 @@ class PromptTests(unittest.TestCase):
             ("missing_item", 120), ("actor", 60), ("method", 100), ("motive", 100), ("location", 100),
         )}
         output = generation_output()
-        self.assertEqual(generator_input(_prompt(_REQUEST), output), 6939)
+        self.assertEqual(generator_input(_prompt(_REQUEST), output), 7136)
         self.assertEqual(generator_input(_prompt(ScenarioGenerationRequest("trial", "CASE-003", conditions)),
-                                         output), 7692)
+                                         output), 7889)
         estimates = []
         for category in ValidationCategory:
             request = ScenarioGenerationRequest("trial", "CASE-003", conditions, (category,))
             estimates.append(generator_input(_prompt(request), output))
-        self.assertEqual(max(estimates), 7707)
+        self.assertEqual(max(estimates), 7904)
+        # The request accepts every distinct category, even beyond a single retry.
+        request = ScenarioGenerationRequest("trial", "CASE-003", conditions, tuple(ValidationCategory))
+        self.assertEqual(generator_input(_prompt(request), output), 7954)
 
     def test_condition_depth_and_node_limits(self):
         leaf = {"type": "clue_discovered", "clue_id": "CL-001"}
