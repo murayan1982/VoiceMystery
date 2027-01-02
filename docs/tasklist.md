@@ -517,7 +517,33 @@ P2管理枠は総予算$0.60、累計11/32回（Generator 9回、Reviewer 2回�
 
 ### VM-6l-P2-R11-AUTH 最大3試行の一括承認発行・外部台帳登録
 
-P2-R11-AUTHはREADY / NOT_AUTHORIZED。最大3試行、追加呼び出し最大12回、最大追加概算予約額$0.100512を候補とする。正式承認の発行・登録・消費と実API送信には別途承認を要する。
+P2-R11-AUTHはREGISTERED / ACCEPTED / CLOSED。CASE-002・空条件の一括承認は全3試行消費済み。同一承認の再利用は禁止する。
+
+### VM-6l-P2-R11 一括承認による限定実モデル試験
+
+P2-R11はEXECUTED / ACCEPTED / CLOSED。独立レビューPASS、未解決レビュー指摘0件。試行別の排他消費・証跡連鎖・停止制御は合格。CASE-002は全3試行でREJECTED / NOT_ADOPTED。再生成・採用・保存は各0件。
+
+第1・第2試行は構造・参照・素材・生成条件・到達性を通過し、意味審査で `semantic_inconsistency` により停止した。第3試行は必須証拠の照合で `invalid_evidence` となり、意味審査は未実施。全試行の停止理由は `diagnostic_rejected`。公平性・漏洩防止審査は未実施。
+
+| 意味審査の固定分類 | 第1試行 | 第2試行 |
+|---|---:|---:|
+| truth_fact_conflict | 1 | 1 |
+| fact_conflict | 0 | 0 |
+| timeline_conflict | 1 | 0 |
+| testimony_truthfulness_conflict | 0 | 1 |
+| clue_conflict | 0 | 0 |
+| narrative_conflict | 0 | 0 |
+| 合計 | 2 | 2 |
+
+具体的な矛盾箇所とReviewer判定の正しさは未確定。R09後は3試行中2件が到達性まで通過したが、第3試行でR08と同じ必須証拠違反が再発した。R09の改善効果は未確定。
+
+統合結果資料 `VM-6l-P2-R11-result-SHA256SUMS.txt` のSHA-256は `f209dd1c5816d980385a4bdc62aad01d6784b8bae807a9d515dbfee9ef0fc06c`。3試行の正式ログ、外部・ローカル消費記録、不採用記録を照合した。
+
+P2管理枠は追加5回（Generator 3回、Reviewer 2回）、追加概算予約額$0.055615125を反映し、総予算$0.60、累計16/32回（Generator 12回、Reviewer 4回）、残り16回、累計概算予約額$0.198216750、管理残額$0.401783250（401783250 nanoUSD）、採用済み事件0件とする。Reviewerの使用量欠測による戻入は行わない。
+
+### VM-6l-P2-R12 シナリオ生成方式の再設計・比較検討
+
+P2-R12はREADY / NOT_AUTHORIZED。現行のAI一括生成方式の課題と、プログラムによる事件骨格構成・AIによる物語生成の分担を検討する。既存Schema・検証器・Reviewer・採用処理の再利用とReviewerの審査精度の確認方法を検討し、開発工数・生成品質・API消費を比較する。
 
 P2第1事件はBLOCKED / REVIEW_REQUIRED、第2事件はNOT_AUTHORIZED、P3以降はNOT_STARTED。正式受入62/83件（74.7%）、Phase 6は11/12件（91.7%）、Phase 6-Nは5/5件（100%）、閉鎖済みの状態を維持する。
 
