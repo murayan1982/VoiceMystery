@@ -369,16 +369,28 @@ P2-R12はCOMPLETED / ACCEPTED / CLOSED。調査・設計結果を正式受入と
 
 | 申し送りID | 状態 | 内容 |
 |---|---|---|
-| R12-OBS-01 | OPEN / DEFERRED_TO_R13 | AI応答原文と完成候補の保持・由来・ハッシュ契約 |
-| R12-OBS-02 | OPEN / DEFERRED_TO_R13 | 最小骨格による実装と将来の事件多様性確保 |
+| R12-OBS-01 | RESOLVED / CLOSED | AI応答原文と完成候補の保持・由来・ハッシュ契約 |
+| R12-OBS-02 | RESOLVED / CLOSED | 最小骨格による実装と将来の事件多様性確保 |
 | R12-OBS-03 | OPEN / DEFERRED_TO_R14 | 個人開発で実施可能なReviewer評価方法 |
 
 | 後続工程 | 内容 | 状態 |
 |---|---|---|
-| VM-6l-P2-R13 | 骨格構成・文章生成契約の実装 | READY / NOT_AUTHORIZED |
-| VM-6l-P2-R14 | パイプライン統合・隔離診断 | NOT_AUTHORIZED |
+| VM-6l-P2-R13 | 骨格構成・文章生成契約の実装 | COMPLETED / ACCEPTED / CLOSED |
+| VM-6l-P2-R14 | パイプライン統合・隔離診断 | READY / NOT_AUTHORIZED |
 | VM-6l-P2-R15 | オフライン検証・通常全回帰 | NOT_AUTHORIZED |
 | VM-6l-P2-R16 | 実モデル試験・品質確認 | NOT_AUTHORIZED |
+
+### VM-6l-P2-R13 骨格構成・文章生成契約の実装
+
+P2-R13およびP2-R13-R1はCOMPLETED / ACCEPTED / CLOSED。最終独立レビューはR13 10/10 PASS、R13-R1 8/8 PASS。関連オフライン試験191/191 PASS、未解決レビュー指摘0件。FINDING-01・02およびR12-OBS-01・02はRESOLVED / CLOSED。R12-OBS-03はOPEN / DEFERRED_TO_R14。
+
+最小骨格1種類（study-transfer-v1）と文章生成専用の23欄Schema（scenario_prose_v1）を実装した。確定した事実・時系列を完成候補に保持し、持出簿・運搬票・管理票・保管票を必須証拠の根拠とした。公開情報と先行証拠から次の質問につながる構成を確認した。
+
+AI文章応答の元UTF-8バイト列と、一度だけ構成した14キー完成候補のバイト列を分離し、各SHA-256・生成方式・骨格版・要求IDとともにメモリ内で保持する。既存方式を既定とし、正式パイプラインへの統合と隔離診断保存はR14に留保する。
+
+Schema込み入力見積りは空条件3,761、最大条件と全7分類で5,767。上限8,000に対する余裕は2,233。実モデル品質・Reviewer精度・事件の多様性は未検証。
+
+最終成果物一覧 `VM-6l-P2-R13-R1-SHA256SUMS.txt` のSHA-256は `4eccde4810becafe63945dadcd56d949ba6bcca9a813ef4b03b6512f8ad6e2a5`。
 
 Python通常全回帰531/531 PASSは既存の受入実績。P2管理枠は総予算$0.60、累計16/32回（Generator 12回、Reviewer 4回）、残り16回、累計概算予約額$0.198216750、管理残額$0.401783250、採用済み事件0件を維持する。
 
