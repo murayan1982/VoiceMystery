@@ -483,7 +483,21 @@ R07-OBS-01はRESOLVED / CLOSED。正常証跡の通過と、改変後のログ�
 
 P2管理枠は総予算$0.60、累計10/32回（Generator 8回、Reviewer 2回）、残り22回、累計概算予約額$0.1277115、管理残額$0.4722885（472288500 nanoUSD）、採用済み事件0件を維持する。
 
-P2-R08はREADY / NOT_AUTHORIZED。
+### VM-6l-P2-R08 参照整合性改善後の限定実モデル試験
+
+P2-R08-PREPはPREPARED / ACCEPTED / CLOSED、P2-R08-AUTHはREGISTERED / ACCEPTED / CLOSED。R08P-OBS-01はRESOLVED / CLOSED。照合対象の記載を13件から14件に訂正し、独立レビューで14/14件の一致を確認した。
+
+P2-R08はEXECUTED / ACCEPTED / CLOSED。独立レビュー8/8 PASS、未解決指摘0件。試験ID `VM-6l-P2-R08-20270102-01` の承認は消費済み・再利用禁止。試験実行を受け入れ、CASE-002はREJECTED / NOT_ADOPTEDと判定した。
+
+Generatorは1回で正常終了。JSON構造と通常参照8分岐の通過は実装経路から確認した。推理規則の証拠参照が必須証拠の集合に含まれず、`references_assets_constraints / fail`、`invalid_evidence`、`action=stop`、`diagnostic_rejected` で停止した。具体的な不正ID・規則は未確定。素材・生成条件・到達性は未判定。Reviewer・再生成・採用・保存は各0件。
+
+結果報告書 `VM-6l-P2-R08-result-report.md` のSHA-256は `5497e4f0bbac253ed2284b426ef90d12a1608f23d7337e4caea01d0c2aba8cbc`。R08・R05・R02の正式証跡各5件を照合した。
+
+P2管理枠は追加予約14,890,125 nanoUSDを反映し、総予算$0.60、累計11/32回（Generator 9回、Reviewer 2回）、残り21回、累計概算予約額$0.142601625、管理残額$0.457398375（457398375 nanoUSD）、採用済み事件0件とする。
+
+### VM-6l-P2-R09 生成品質の総合改善・試験運用の簡素化
+
+P2-R09はREADY / NOT_AUTHORIZED。全検証制約とGeneratorプロンプトの対応を一括確認し、必須証拠と推理規則の整合性を改善する。既存の試験管理機構を最大限再利用し、不要な診断や専用試験基盤の追加を避ける。既存品質基準を維持する。
 
 P2第1事件はBLOCKED / REVIEW_REQUIRED、第2事件はNOT_AUTHORIZED、P3以降はNOT_STARTED。正式受入62/83件（74.7%）、Phase 6は11/12件（91.7%）、Phase 6-Nは5/5件（100%）、閉鎖済みの状態を維持する。
 
