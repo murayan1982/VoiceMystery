@@ -269,4 +269,28 @@ P2-R05はEXECUTED / ACCEPTED / CLOSED。試験実行・制御の独立レビュ�
 | VM-6l-P2-R05-result-evidence.json | `da52d0b98706d14dd8b7ebbe10e75eba2c71258db9bf6c18670fde1da2025fbd` |
 | VM-6l-P2-R05-result-SHA256SUMS.txt | `09e2b839c61093b503965157da8782aa5f9f653fe6d7592f5188b84a61657670` |
 
-P2-R06は参照整合性の改善調査工程としてREADY / NOT_AUTHORIZED。P2第1事件はBLOCKED / REVIEW_REQUIRED、第2事件はNOT_AUTHORIZED、P3以降はNOT_STARTED。正式受入62/83件（74.7%）、Phase 6は11/12件（91.7%）、Phase 6-Nは5/5件（100%）、閉鎖済みの状態を維持する。
+### VM-6l-P2-R06 参照整合性の改善調査・設計の正式受入
+
+P2-R06はCOMPLETED / ACCEPTED / CLOSED。AC-P2R06-01〜08は自己判定・独立レビューとも8/8 PASS、未解決指摘0件。正常fixtureはCASE-002・003の2/2 PASS、合成不正参照の拒否は8/8 PASS。
+
+`invalid_reference` の拒否箇所6か所・参照フィールド8種類を特定した。R05の具体的な不正参照箇所は未確定。CASE-002はREJECTED / NOT_ADOPTEDを維持する。
+
+Generatorの改善案1件を受入した。参照先ID集合を先に確定し、出力直前に全参照を内部照合する。最初の拒否分岐だけを固定8分類で記録し、候補本文・ID実値を残さない。R02・R05の正式証跡各5件を読み取り専用で保全し、R05終端から新規単回承認・専用ログで継続する設計を受入した。FW・Schema・Reviewer・既存検証基準を維持する。実モデルでの改善効果は未検証。
+
+| Schema込み入力見積り | 現行 | 改善案 |
+| --- | ---: | ---: |
+| 空条件 | 6,720 | 6,939 |
+| 最大条件 | 7,473 | 7,692 |
+| 最大条件＋最長再生成分類 | 7,489 | 7,707 |
+
+入力上限8,000、最大見積り時の余裕293トークン。P2管理枠は総予算$0.60、累計10/32回（Generator 8回、Reviewer 2回）、残り22回、累計予約$0.1277115、残額$0.4722885、採用0件を維持する。
+
+| 受入資料 | SHA-256 |
+| --- | --- |
+| VM-6l-P2-R06-investigation-design-report.md | `4ceac1f7cd54667ce5a9c183fc8ad6abe6d58324c5674b0f119a22969d173daf` |
+| VM-6l-P2-R06-generator-prompt-candidate.txt | `29a3793b47bc16e5910a4f8811f565717a7d4468659cc719321b7bac00ec27ff` |
+| VM-6l-P2-R06-SHA256SUMS.txt | `6be752a2a5568569782795f098bc108a655c51e0d6a465b9d9002ecd9847930f` |
+
+P2-R07はREADY / NOT_AUTHORIZED、P2-R08はNOT_AUTHORIZED。
+
+P2第1事件はBLOCKED / REVIEW_REQUIRED、第2事件はNOT_AUTHORIZED、P3以降はNOT_STARTED。正式受入62/83件（74.7%）、Phase 6は11/12件（91.7%）、Phase 6-Nは5/5件（100%）、閉鎖済みの状態を維持する。
